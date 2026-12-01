@@ -18,8 +18,69 @@
       </XPManifest>
       <Icon Value="0"/>
     </General>
-    <BuildModes Count="1">
+    <BuildModes Count="2">
       <Item1 Name="Default" Default="True"/>
+      <Item2 Name="Release">
+        <CompilerOptions>
+          <Version Value="11"/>
+          <Target>
+            <Filename Value="KinFert"/>
+          </Target>
+          <SearchPaths>
+            <IncludeFiles Value="$(ProjOutDir)"/>
+            <Libraries Value="/usr/lib/"/>
+            <UnitOutputDirectory Value="lib/$(TargetCPU)-$(TargetOS)-release"/>
+          </SearchPaths>
+          <Conditionals Value="// minimum macOS version, Darwin only
+//if TargetOS=&apos;darwin&apos; then
+//  CustomOptions += &apos; -WM11.0&apos;;
+// example for adding linker options on Mac OS X
+//if TargetOS=&apos;darwin&apos; then
+//  LinkerOptions := &apos; -framework OpenGL&apos;;
+
+// example for adding a unit and include path on Windows
+//if SrcOS=&apos;win&apos; then begin
+//  UnitPath += &apos;;win&apos;;
+//  IncPath += &apos;;win&apos;;
+//end;"/>
+          <Parsing>
+            <SyntaxOptions>
+              <CStyleMacros Value="True"/>
+            </SyntaxOptions>
+          </Parsing>
+          <CodeGeneration>
+            <Optimizations>
+              <OptimizationLevel Value="2"/>
+            </Optimizations>
+          </CodeGeneration>
+          <Linking>
+            <Debugging>
+              <GenerateDebugInfo Value="False"/>
+              <StripSymbols Value="True"/>
+            </Debugging>
+            <Options>
+              <Win32>
+                <GraphicApplication Value="True"/>
+              </Win32>
+            </Options>
+          </Linking>
+          <Other>
+            <CompilerMessages>
+              <IgnoredMessages idx6058="True" idx5028="True" idx5027="True" idx5026="True" idx5025="True" idx5024="True" idx4048="True"/>
+            </CompilerMessages>
+            <CustomOptions Value="-Sa
+-Ci
+-Co
+-CO
+-Cr
+-dLAZARUS_GUI
+-vm5023,5024,5091,6058,11030,11031"/>
+            <OtherDefines Count="1">
+              <Define0 Value="LAZARUS_GUI"/>
+            </OtherDefines>
+          </Other>
+        </CompilerOptions>
+      </Item2>
     </BuildModes>
     <PublishOptions>
       <Version Value="2"/>
@@ -36,7 +97,7 @@
         <PackageName Value="LCL"/>
       </Item2>
     </RequiredPackages>
-    <Units Count="14">
+    <Units Count="12">
       <Unit0>
         <Filename Value="kinfert.lpr"/>
         <IsPartOfProject Value="True"/>
@@ -113,29 +174,13 @@
         <UnitName Value="Lazkinoutputfields"/>
       </Unit10>
       <Unit11>
-        <Filename Value="lazkinheirset.pas"/>
-        <IsPartOfProject Value="True"/>
-        <ComponentName Value="HeirsSet"/>
-        <HasResources Value="True"/>
-        <ResourceBaseClass Value="Form"/>
-        <UnitName Value="LazKinHeirSet"/>
-      </Unit11>
-      <Unit12>
-        <Filename Value="lazkindecedentset.pas"/>
-        <IsPartOfProject Value="True"/>
-        <ComponentName Value="DecedentsSet"/>
-        <HasResources Value="True"/>
-        <ResourceBaseClass Value="Form"/>
-        <UnitName Value="LazKinDecedentSet"/>
-      </Unit12>
-      <Unit13>
         <Filename Value="lazdemocarefields.pas"/>
         <IsPartOfProject Value="True"/>
         <ComponentName Value="DemoCareFields"/>
         <HasResources Value="True"/>
         <ResourceBaseClass Value="Form"/>
         <UnitName Value="LazDemoCareFields"/>
-      </Unit13>
+      </Unit11>
     </Units>
     <Debugger>
       <StoreDebuggerClassConfInSession Value="True"/>

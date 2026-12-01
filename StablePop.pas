@@ -14,13 +14,8 @@ const
 	EPSILON = 1e-9;
 	MAX_ITER = 1000;
 
-var
-	r: double;
-	MaxAge: integer;
-	lx: arrayOfDouble;
-
 { Calculate cumulative survival probability to age x }
-procedure CumulativeSurvival (Survival: arrayOfDouble);
+procedure CumulativeSurvival (const Survival: arrayOfDouble; MaxAge: integer; var lx: arrayOfDouble);
 var
 	i: Integer;
 begin
@@ -31,7 +26,7 @@ begin
 end;
 
 { Evaluate the Euler-Lotka equation: sum(e^(-r*x) * l(x) * m(x)) = 1 }
-function EulerLotka(r_val: double; Fertility: arrayOfDouble): double;
+function EulerLotka(r_val: double; const Fertility, lx: arrayOfDouble; MaxAge: integer): double;
 var
 	x: Integer;
 	sum: double;
@@ -48,7 +43,7 @@ begin
 end;
 
 { Derivative of Euler-Lotka equation for Newton-Raphson }
-function EulerLotkaDerivative(r_val: double; Fertility: arrayOfDouble): double;
+function EulerLotkaDerivative(r_val: double; const Fertility, lx: arrayOfDouble; MaxAge: integer): double;
 var
 	x: Integer;
 	sum: double;
@@ -71,17 +66,19 @@ function SolveForR (Fertility, Survival: arrayOfDouble; survivalIsYearlyProb: bo
 var
 	r_old, r_new, f_val, df_val: double;
 	iter: Integer;
+	MaxAge: integer;
+	lx: arrayOfDouble;
 begin
 	r_old := 0.0;	{ Initial guess }
 	iter := 0;
 	MaxAge := length(Survival) - 1;
     lx := Copy (Survival);
  	if survivalIsYearlyProb then
-       CumulativeSurvival (Survival);
+       CumulativeSurvival (Survival, MaxAge, lx);
 
 	repeat
-		f_val := EulerLotka(r_old, Fertility);
-		df_val := EulerLotkaDerivative(r_old, Fertility);
+		f_val := EulerLotka(r_old, Fertility, lx, MaxAge);
+		df_val := EulerLotkaDerivative(r_old, Fertility, lx, MaxAge);
 		
 		if Abs(df_val) < EPSILON then
 		begin
@@ -105,7 +102,6 @@ begin
 	
 	//WriteLn('Warning: Maximum iterations reached');
 	SolveForR := r_new;
-    SetLength (lx, 0);
 end;
 
 function intrinsicRate(pDemReg: pStructDemographicRegimeSettings; objUnionTable: TUnionTable): double;

@@ -1,0 +1,13 @@
+! R1, minimal stable population: the regression pair (KF-063, KF-067)
+! One cohort, one thread, a fixed random sequence, every step count 1.
+FILENAME=R1
+FIRST_COHORT=2000
+LAST_COHORT=2000
+NWOMEN=10000
+NEGO=10000
+FERTILITY=ON
+KINSHIP=ON
+EDUCATION=0
+MULTITHREADING=OFF
+INIT_RANDOM_NUMBERS=ON
+OPTIMAL_TREES=200

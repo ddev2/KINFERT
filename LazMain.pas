@@ -78,6 +78,7 @@ type
 		procedure GraphsBtnClick(Sender: TObject);
 		procedure FileOpenMenuClick(Sender: TObject);
 		procedure QuitBtnClick(Sender: TObject);
+		procedure FormCloseQuery(Sender: TObject; var CanClose: boolean);
 		procedure Reset_nRunsClick(Sender: TObject);
 		procedure runSimulClick(Sender: TObject);
 		procedure endSimulation(Sender: TObject);
@@ -94,6 +95,8 @@ type
 		myUpdateCount: integer;
 		mainThread: TKinFertMainThread;
 		memoWriting: boolean;
+		{the first line of myBufferStr that belongs to the file of a list now running (KF-256)}
+		logFirstLine: longint;
 
 	public
 		constructor Create(AOwner: TComponent); override;
@@ -106,11 +109,23 @@ type
 		procedure setOutputPath(path:string);
 		procedure WriteStdPath (baseName, path: string);
         procedure saveLog (fileNameWithPath: string);
+		{saveLog from the worker thread: see queueSaveLog}
+		procedure queueSaveLog;
+		procedure AsyncSaveLog(Data: PtrInt);
+		{from the worker thread, at the start of each file of a list: the log saved for that file starts there}
+		procedure markLogStart;
+		procedure AsyncMarkLogStart(Data: PtrInt);
+		procedure saveLogFrom (fileNameWithPath: string; firstLine: longint);
 		procedure ClearLog;
         procedure myCloseFiles(Data: PtrInt);
 		procedure writeExec(pData: pAsyncData);
 		procedure writeLnExec(pData: pAsyncData);
 		procedure AsyncProgressBar(Data: PtrInt);
+		procedure resetProgressBar;
+		{resetProgressBar from the worker thread, at the start of each file of a list}
+		procedure queueResetProgressBar;
+		procedure AsyncResetProgressBar(Data: PtrInt);
+		procedure FormShowResetProgress(Sender: TObject);
 		procedure AsyncWrite(Data: PtrInt);
 		procedure AsyncWriteLn(Data: PtrInt);
 		procedure myWrite(outFile: TFileType; s: string);
@@ -137,7 +152,7 @@ type
 implementation
 {$R *.lfm}
 uses
-	Declarations, ReadCmdFileUnit, {$IFDEF VerboseProfiler}Profiler,{$ENDIF} Init, Verification;
+	Declarations, ReadCmdFileUnit, {$IFDEF VerboseProfiler}Profiler,{$ENDIF} Init, Verification, KeepAwake;
 	{Verification is used here only for verificationFailures, to say how many checks failed.
 	 It sits in the implementation clause, where a reference back to Utilities, which itself
 	 refers to this unit, costs nothing.}
@@ -325,6 +340,39 @@ begin
 	Log.Lines.SaveToFile(fileNameWithPath);
 end;
 
+procedure TKinFertForm.queueSaveLog;
+{Called by the worker thread when SAVE_LOG is on. The log is the memo, which the main thread
+ fills from queued calls, and saveLog read it from the worker while those calls were adding
+ lines to it. The name of the file is taken now, from the settings of the run that has just
+ ended, and the save is queued behind the lines already queued, so the main thread writes a
+ log that ends with them.}
+var
+	pData: pAsyncData;
+begin
+	if not checkDir (gPathToResult) then begin
+		memoWriteLn(['ERROR ==> Bad directory: ', gPathToResult]);
+		exit;
+	end;
+	AsyncFlushString;
+	new (pData);
+	pData^.text := runLogFile;	{kept by doIt before end_runs released the parameters}
+	Application.QueueAsyncCall(@AsyncSaveLog, {%H-}PtrInt(pData));
+end;
+
+procedure TKinFertForm.AsyncSaveLog(Data: PtrInt);
+begin
+	try
+		try
+			saveLogFrom ({%H-}PAsyncData(Data)^.text, logFirstLine);
+		except
+			on E: Exception do
+				MemoWriteLnExec ('ERROR ==> the log could not be saved: ' + E.Message);
+		end;
+	finally
+		Dispose({%H-}PAsyncData(Data));
+	end;
+end;
+
 procedure TKinFertForm.SaveOutputClick(Sender: TObject);
 begin
 	SaveOutputDialog.Title := 'Write log output to a data file';
@@ -366,7 +414,30 @@ begin
 	end;
 	inIDE := '';
 	if gRunFromIDE then inIDE := ' IDE';
-	VersionString.caption := 'Version: on ' + {$I %DATE%} + ' at ' + {$I %TIME%} + inIDE;
+// ==> Claude level 5  KF-062 CHECK-HIGH
+//   KF-062: Build on both platforms after the freeze and tag v0.2-frozen
+//   After the level 0 and 1 items are applied: build in Lazarus on macOS and Windows, run once, tag
+//   v0.2-frozen. Every later stage compares against that tag. On each machine the first run should
+//   find its two folders already set (the P13 move of ConfigDir/OutputDir to the per-user state
+//   folder, which was compiled only against stubs). LazGraph.pas was changed on 1 October by reading
+//   alone: expect a possible compile error there.
+// <== Claude end
+// ==> Claude level 5  KF-102 CHECK-HIGH
+//   KF-102: A documented release build
+//   Applied 8 November 2026 (second batch), awaiting your review and a build. README, new section "A
+//   release build": tag, keep the project options, the macOS bundle whose Contents/MacOS/KinFert is
+//   a symbolic link to the executable (it must be replaced by the file before zipping; ditto keeps
+//   the permissions and the signature), Windows, release notes naming the commit and the versions, a
+//   check of the downloaded binaries. The manual, 2.4, points to it. The Lazarus version of the
+//   Windows build is still to be named.
+//   Which flags, which target, how the two binaries are produced from a tagged commit (KinFert,
+//   KinFert.exe and KinFert.app stay gitignored and go into a Release). The macOS binary is unsigned
+//   and not notarised: say how to allow it (right click, Open, or xattr -d com.apple.quarantine).
+//   Say which Lazarus and FPC produced the Windows binary.
+// <== Claude end
+//	VersionString.caption := 'Version: on ' + {$I %DATE%} + ' at ' + {$I %TIME%} + inIDE;
+	{the version number of Defines.pas and the date of the build, without the time}
+	VersionString.caption := 'Version ' + kinfertVersion + ' on ' + {$I %DATE%} + inIDE;
 	errorShape.brush.color := clWhite;
 	errorShape.Hint := 'No error';
 	errorShape.ShowHint := true;
@@ -383,7 +454,11 @@ begin
 }
 	gDebugError := false;
 
-	ProgressBar.Position := 0;
+	{the zip progress bar is emptied when the window is shown, once its widget exists}
+	OnShow := @FormShowResetProgress;
+	{the memory of the program before any run, to compare with the lines each run writes}
+	memoryReport ('at the start of the program');
+	processorReport;
 end;
 
 procedure TKinFertForm.FormResize(Sender: TObject);
@@ -433,10 +508,17 @@ begin
 				self.statusCaption ('Config file collection read...')
 			else
 				self.statusCaption ('Config file read...');
-			if (g_GENPARAM.OUTPUT_DIRECTORY.value <> '') and (gMainPathToResult = '') then begin
-				if DirectoryExists(g_GENPARAM.OUTPUT_DIRECTORY.value) then
-					gMainPathToResult := g_GENPARAM.OUTPUT_DIRECTORY.value;
-				OutputDirName.Caption := gMainPathToResult;
+			{An OUTPUT_DIRECTORY given in the file is used. The results directory had just been set to
+			 the folder of the file, so the test on an empty directory never held: the parameter said
+			 one directory and the results went to another.}
+			if (g_GENPARAM.OUTPUT_DIRECTORY.value <> '') and (g_GENPARAM.OUTPUT_DIRECTORY.value <> gMainPathToResult) then begin
+				if DirectoryExists (g_GENPARAM.OUTPUT_DIRECTORY.value) then
+					self.setOutputPath (IncludeTrailingPathDelimiter (g_GENPARAM.OUTPUT_DIRECTORY.value))
+				else begin
+					memoWriteLn (['===> WARNING: OUTPUT_DIRECTORY = ', g_GENPARAM.OUTPUT_DIRECTORY.value,
+							' does not exist; the results go to ', gMainPathToResult]);
+					g_GENPARAM.OUTPUT_DIRECTORY.value := gMainPathToResult;
+				end;
 			end;
 			WriteStdPath (kStateConfigDir, gPathToConfig);
 		end else
@@ -508,6 +590,11 @@ begin
 	ChooseConfigButtonClick(Sender);
 end;
 
+procedure TKinFertForm.FormCloseQuery(Sender: TObject; var CanClose: boolean);
+begin
+	CanClose := not gSimulationRunning;
+end;
+
 procedure TKinFertForm.QuitBtnClick(Sender: TObject);
 begin
 	if gSimulationRunning then begin
@@ -540,12 +627,14 @@ begin
 	if gSimulationRunning then begin
 		exit;
 	end;
-	ProgressBar.Position := 0;
+	resetProgressBar;
 	if (gMainPathToResult = '') then begin
 		ShowMessage('Output directory should have been selected first!');
 		exit;
 	end;
 	gSimulationRunning := true;
+	{full speed with the window in the background, and no idle sleep, until endSimulation}
+	keepAwakeBegin;
 	
 	mainThread := TKinFertMainThread.Create(True); // This way it doesn't start automatically
 
@@ -580,6 +669,10 @@ begin
 	self.FlushString({%H-}PtrInt(nil));
 	self.statusCaption ('finished, simulation: ' + IntToStr (g_nRuns));
 	simulationRan := True;
+	if gRunStopped then begin
+		errorShape.brush.color := clRed;
+		self.statusCaption ('stopped: see the messages in the log');
+	end else
 	if gDebugError then begin
 		errorShape.brush.color := clRed;
 		{A failed check sets gDebugError, so say what failed and where to read it. The wording
@@ -616,7 +709,45 @@ begin
 		self.statusCaption (errorMessage);
 	end;
 
+	keepAwakeEnd;
 	gSimulationRunning := false;
+end;
+
+procedure TKinFertForm.resetProgressBar;
+{An empty zip progress bar. Setting the position to 0 when it is already 0 changes nothing: the
+ LCL passes a value to the widget only when it differs. On the Mac the bar was drawn full, in blue,
+ before any zipping, while Windows drew it empty. The style and the position are therefore changed
+ and set back, so that the widget receives a plain bar (not the animated kind) at 0 of 0 to 100.}
+begin
+	ProgressBar.Min := 0;
+	ProgressBar.Max := 100;
+	{The style is no longer switched to the animated kind and back: on Windows the bar then stayed
+	 full, in green, and on the Mac in blue (23 November 2026). Changing the position is enough: the
+	 LCL then sends the whole state of the bar to the widget, and on the Mac that includes the plain
+	 style (TCocoaWSProgressBar.ApplyChanges calls SetStyle).}
+	if (ProgressBar.Style <> pbstNormal) then
+		ProgressBar.Style := pbstNormal;
+	ProgressBar.Position := 1;
+	ProgressBar.Position := 0;
+end;
+
+{The bar is emptied at the start of each file of a list the same way as at the start of a run.
+ It was set to 0 through ZipProgressHandler, which changes the position only, and the bar of
+ the second file was then seen still full from the zip of the first one.}
+procedure TKinFertForm.queueResetProgressBar;
+begin
+	Application.QueueAsyncCall(@AsyncResetProgressBar, 0);
+end;
+
+procedure TKinFertForm.AsyncResetProgressBar(Data: PtrInt);
+begin
+	if not Application.Terminated then
+		resetProgressBar;
+end;
+
+procedure TKinFertForm.FormShowResetProgress(Sender: TObject);
+begin
+	resetProgressBar;
 end;
 
 procedure TKinFertForm.AsyncProgressBar(Data: PtrInt);
@@ -722,11 +853,47 @@ begin
 	end;
 end;
 
+{The log of each file of a list (KF-256). Every file of a list was saved with the whole memo,
+ which is not cleared between them, so the log of the third file held those of the first two
+ as well. The worker now marks where each file starts, and the save of that file writes the
+ lines from the mark on. Both are queued calls, run on the main thread in the order the worker
+ made them, after the lines written before them and before those written after them, so the
+ mark and the end of the part fall exactly between two files. The memo itself is kept whole.}
+procedure TKinFertForm.markLogStart;
+begin
+	Application.QueueAsyncCall(@AsyncMarkLogStart, 0);
+end;
+
+procedure TKinFertForm.AsyncMarkLogStart(Data: PtrInt);
+begin
+	logFirstLine := myBufferStr.Count;
+end;
+
+procedure TKinFertForm.saveLogFrom (fileNameWithPath: string; firstLine: longint);
+var
+	part: TStringList;
+	ind: longint;
+begin
+	if (firstLine <= 0) then begin
+		saveLog (fileNameWithPath);
+		exit;
+	end;
+	part := TStringList.Create;
+	try
+		for ind := firstLine to myBufferStr.Count - 1 do
+			part.Add (myBufferStr.Strings [ind]);
+		part.SaveToFile (fileNameWithPath);
+	finally
+		part.Free;
+	end;
+end;
+
 procedure TKinFertForm.ClearLog;
 begin
 	//Log.text := '';
 	Log.Clear;
 	myBufferStr.Clear;
+	logFirstLine := 0;
 	myLine := '';
 	myUpdateCount := 0;
 end;
@@ -852,18 +1019,16 @@ procedure TKinFertForm.MemoWriteLnExec(s: string);
 var
 	strDots: string = '......';
     countDots: longint = 1;
+	isCompletion: boolean;
 begin
+	{tested before the pending part of a line is put in front of it: with a memoWrite pending, the
+	 two were joined, the message of the end of the run was not recognised and the window waited}
+	isCompletion := (s = kEndThreadMessage);
 	s := myLine + s;
 	myLine := '';
-	{myLine holds the part of a line written without a line feed, and it has to be cleared
-	 once it has been prepended. Left standing, every later line carried the same prefix, so
-	 the test below could never match kEndThreadMessage: memoWriting stayed true and the
-	 worker thread spun for ever in the wait at the end of the run, with no output file
-	 closed and every button dead. memoWrite without a line feed happens on an ordinary
-	 path, from Kinship.pas, so this was reachable in a normal run.}
 	myBufferStr.Add (s);
 	myUpdateCount := myUpdateCount + length(s);
-	if (s = kEndThreadMessage) then begin
+	if isCompletion then begin
 		self.FlushString({%H-}PtrInt(nil));
         memoWriting := false;
 	end;
@@ -955,53 +1120,88 @@ begin
 	KinFertForm.MainThreadMessage(self, fStatusText);
 end;
 
+// ==> Claude level 4  KF-154 OPEN-LOW
+//   KF-154: On Linux (GTK2), a run in a worker thread that touches the forms stops the program
+//   Seen with the headless runner when it ran doIt in a thread, as TKinFertMainThread does: GTK
+//   stopped the program with "gtk_container_propagate_expose: assertion failed". Something reached
+//   from doIt changes a control directly instead of through the queued calls. macOS has tolerated it
+//   so far; Windows and Linux may not. Not investigated further: find the direct calls (a status
+//   caption, ZipProgressHandler, a dialog value set from readCmdFile) before any Linux release.
+// <== Claude end
 procedure TKinFertMainThread.Execute;
 var
 	filename: string;
 	indFile: longint;
 	nFiles: longint = 1;
-	label error;
+	whyStartUp: string;
+	isList: boolean;
 begin
 	FAFinished:=false;
 	KinFertForm.memoWriting := true;
 	fStatusText := 'KinFert main thread starting...';
 	//Synchronize(@Showstatus);
 	memoWriteLn ([fStatusText]);
+	gRunStopped := false;
+	try
 
 	if length (gConfigFileCollection) > 0 then begin
 		nFiles := length (gConfigFileCollection);
 	end;
+	isList := length (gConfigFileCollection) > 0;
 	for indFile := 1 to nFiles do begin
+		waitForQueuedClose;	{the files of the previous run are closed by the main thread first}
 		Inc (g_nRuns);
 		if length (gConfigFileCollection) > 0 then begin
 			filename := gConfigFileCollection [indFile-1];
-			KinFertForm.ZipProgressHandler(KinFertForm, 0);
-			if not doIt ( filename, initAndReadFile ) then goto error;
-			if (g_GENPARAM.SAVE_LOG.value) then
-				KinFertForm.SaveLog('');
+			KinFertForm.markLogStart;
+			KinFertForm.queueResetProgressBar;
+			if not doIt ( filename, initAndReadFile ) then begin gRunStopped := true; break; end;
+			if runSaveLog then
+				KinFertForm.queueSaveLog;
 		end else begin
 			filename := ExtractFileName(gCfgFilename);
 			if (g_nRuns > 1) then begin
-				//if adjustedValuesSaved() and MessageBoxTwoChoices ('Run new simulation and forget adjusted values?', 'Reset environment') then begin
-					initAdjustedValues();
-					if not doIt ( filename, noInitAndNoReadFile ) then goto error;
-					if (g_GENPARAM.SAVE_LOG.value) then
-						KinFertForm.SaveLog('');
+				//if adjustedValuesSaved() and
+				// MessageBoxTwoChoices ('Run new simulation and forget adjusted values?', 'Reset environment') then begin
+				{the adjusted values of the previous run are put back to those read only when the regimes
+				 must be started up again; otherwise the run keeps them (initParams, the fingerprints)}
+					if not regimeStartUpCanBeSkipped (whyStartUp) then
+						initAdjustedValues();
+					if not doIt ( filename, noInitAndNoReadFile ) then begin gRunStopped := true; break; end;
+					if runSaveLog then
+						KinFertForm.queueSaveLog;
 				//end else
 				//	doIt ( filename, noInitAndNoReadFile );
 			end else
-				if not doIt ( filename, noInitAndNoReadFile ) then goto error;
-				if (g_GENPARAM.SAVE_LOG.value) then
-					KinFertForm.SaveLog('');
+				if not doIt ( filename, noInitAndNoReadFile ) then begin gRunStopped := true; break; end;
+				if runSaveLog then
+					KinFertForm.queueSaveLog;
 		end;
 	end;
 
-	if length (gConfigFileCollection) > 0 then begin
-		SetLength (gConfigFileCollection, 0);
+	{Each file of a list is run with initAndReadFile, which ends with end_runs: the regimes, the
+	 parameter objects and the tables of the fertility model are released. Init_runs, which makes
+	 them again, was called only when the whole list had run. After a file that stopped (one that
+	 does not exist, for instance), the program was left without them: reading a settings file,
+	 even the same list again, stopped with an error in initFertilityModel, its tables being empty.
+	 The program is now set up again in both cases; the list is kept when a file stopped, so that it
+	 can be run again once corrected.}
+	if (length (gConfigFileCollection) > 0) then begin
+		if not gRunStopped then
+			SetLength (gConfigFileCollection, 0);
 		Init_runs;
 	end;
+	except
+		on E: Exception do begin
+			gRunStopped := true;
+			memoWriteLn (['===> ERROR: the run stopped on an exception: ', E.Message]);
+			try
+				AsyncCloseFiles;
+			except
+			end;
+		end;
+	end;
 
-	error:
 	
 {$IFDEF VerboseProfiler}
 	timeProfile_talkative(); timeProfile_end();
@@ -1012,9 +1212,11 @@ begin
 	memoWriteLn ([fStatusText]);
 	while (KinFertForm.memoWriting) do
 	// wait for memo log update to complete
-		;
-	if (g_GENPARAM.SAVE_LOG.value) then
-		KinFertForm.SaveLog('');
+		ThreadSwitch;
+	{after a list, each file has saved its own log already; saving again here wrote the lines that
+	 follow the last file, or a file that stopped, under the name of the last file read}
+	if runSaveLog and not isList then
+		KinFertForm.queueSaveLog;
 	FAFinished:= true;
 end;
 initialization

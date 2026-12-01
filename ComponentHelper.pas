@@ -94,6 +94,10 @@ type
 		procedure myGetValue; virtual;
 		procedure myCheckChanged; virtual; abstract;
 		procedure showChange; virtual; abstract;
+		{whether the control still shows the text the program put there or last read; an edit box
+		 only (TEditChange), false for the rest}
+		function textAsShown: boolean; virtual;
+		procedure rememberText; virtual;
 	end;
 
 	TComponentChange_StablePop = class(TComponentChange)
@@ -133,10 +137,13 @@ type
 	TEditChange = class(TComponentChangeNotifyEvent)
 	private
 		editType: longint;
-		minValue, maxValue: longint;
+		minValue, maxValue: double;
 		checkValue: boolean;
+		shownText: string;	{the text the program put in the box, or last read from it}
 	public
-		constructor Create (C: TComponent; p: GenericName; e: TNotifyEvent; minV: longint = 0; maxV: longint = 0); overload;
+		function textAsShown: boolean; override;
+		procedure rememberText; override;
+		constructor Create (C: TComponent; p: GenericName; e: TNotifyEvent; minV: double = 0; maxV: double = 0); overload;
 		procedure SetOnChange (state: boolean); override;
 		procedure myEnableDisable; override;
 		procedure mySetValue; override;
@@ -224,9 +231,9 @@ type
 	private
 		onValidateHandler: TValidateEntryEvent;
 		maxValueShown, maxValueDataset: longint;
-		minValue, maxValue: longint;
+		minValue, maxValue: double;	{a limit can be fractional, PROP_WOMEN_AT_BIRTH 0.45 to 0.55}
 	public
-		constructor Create (C: TComponent; p: GenericName; e: TValidateEntryEvent; mvs, mvd: longint; minV: longint = 0; maxV: longint = 1); overload;
+		constructor Create (C: TComponent; p: GenericName; e: TValidateEntryEvent; mvs, mvd: longint; minV: double = 0; maxV: double = 1); overload;
 		destructor Destroy; override;
 		procedure mySetOnChange (e: TValidateEntryEvent); overload;
 		procedure SetOnChange (state: boolean); override;
@@ -265,13 +272,13 @@ type
 	TComponentHelper = class
 		constructor Create;
 		procedure CreateComponentChange (aComp: TComponent; p: GenericName; var lastComponentChange: TComponentChange; e: TNotifyEvent;
-			EditType: longint = kIsDouble; minValueInput: longint = 0; maxValueInput: longint = 0; maxValueShown: longint = 0; maxValueDataset: longint = 0);
+			EditType: longint = kIsDouble; minValueInput: double = 0; maxValueInput: double = 0; maxValueShown: longint = 0; maxValueDataset: longint = 0);
 	end;
 
 implementation
 
 uses
-	ReadCmdFileUnit, DemographicRegime, LazConfig, LazOutput;
+	Math, ReadCmdFileUnit, DemographicRegime, LazConfig, LazOutput, Utilities;
 
 	procedure EnableControl (form: TForm; name: string; state: boolean = TRUE);
 	begin
@@ -296,9 +303,12 @@ uses
 	begin
 		tempDec := DefaultFormatSettings.DecimalSeparator;
 		DefaultFormatSettings.DecimalSeparator := '.';
-		commaToPeriod (input);
-		strToDouble := strToFloat (input);
-		DefaultFormatSettings.DecimalSeparator := tempDec;
+		try
+			commaToPeriod (input);
+			strToDouble := strToFloat (input);
+		finally
+			DefaultFormatSettings.DecimalSeparator := tempDec;
+		end;
 	end;
 
 	constructor TUnCheckIfFalse.Create (C: TComponent; inverse: boolean = false); overload;
@@ -383,10 +393,11 @@ uses
 	end;
 
 	procedure TComponentHelper.CreateComponentChange (aComp: TComponent; p: GenericName; var lastComponentChange: TComponentChange; e: TNotifyEvent;
-		editType: longint = kIsDouble; minValueInput: longint = 0; maxValueInput: longint = 0; maxValueShown: longint = 0; maxValueDataset: longint = 0);
+		editType: longint = kIsDouble; minValueInput: double = 0; maxValueInput: double = 0; maxValueShown: longint = 0; maxValueDataset: longint = 0);
 	var
 		aCompChange: TComponentChange;
 	begin
+		aCompChange := nil;
 		if aComp = nil then
 		begin
 			exit;
@@ -439,6 +450,7 @@ uses
 		begin
 			aCompChange := TComponentChangeValidateEntryEvent.Create(aComp, p, TValidateEntryEvent(e), maxValueShown, maxValueDataset, minValueInput, maxValueInput);
 		end;
+		if (aCompChange = nil) then exit;
 		if lastComponentChange <> nil then
 			lastComponentChange.next := aCompChange;
 		lastComponentChange := aCompChange
@@ -466,6 +478,10 @@ uses
 		end;
 		if disableAction <> nil then
 			disableAction.Destroy();
+		if uncheckList <> nil then begin
+			uncheckList.Destroy;
+			uncheckList := nil;
+		end;
 		setLength (componentsToUpdate, 0);
 		inherited;
 	end;
@@ -625,7 +641,16 @@ uses
 	procedure TComponentChange.ReadValue (myName: string);
 	begin
 		if Component.name = myName then begin
+			{On Windows an edit box reports a change some time after the program has filled it, once
+			 the window's boxes are connected again, as if the user had typed what the program wrote.
+			 Reading it back marked the settings as edited, and a box that was empty for a moment
+			 could be read as empty, which puts back the default value. A box whose text is still
+			 the one the program put there, or read last, has not been changed: it is not read.}
+			if textAsShown then begin
+				exit;
+			end;
 			myGetValue();
+			rememberText;
 			gConfigValuesEdited := True;
 			myCheckChanged();
 		end else if next <> nil then
@@ -847,8 +872,8 @@ uses
 		//OutputForm.AllKinBtn.Enabled := not (itemSelected = 1);
 		OutputForm.NON_BIO_KIN.Enabled := not (itemSelected = 1);
 		OutputForm.INHERITANCE.Enabled := not (itemSelected = 1);
-		OutputForm.PARTNER_FIRST_HEIR.Enabled := not (itemSelected = 1);
-		OutputForm.PARTNER_FULL_HEIR.Enabled := not (itemSelected = 1);
+		OutputForm.FIND_HEIRS.Enabled := not (itemSelected = 1);
+		OutputForm.FIND_DECEDENTS.Enabled := not (itemSelected = 1);
 		OutputForm.PARTNER_DECEDENT.Enabled := not (itemSelected = 1);
 		OutputForm.ALL_EGO_PARTNERS_GENEALOGY.Enabled := not (itemSelected = 1);
 	end;
@@ -920,7 +945,12 @@ uses
 		myCombo:= TComboBox(Component);
 		myCombo.Items.Clear;
 		myCombo.Items.Add('Spain'); // 0
-		myCombo.Items.Add('Other'); // 1
+		myCombo.Items.Add('Catalonia'); // 1
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+		myCombo.Items.Add('Sweden'); // 2
+		myCombo.Items.Add('Akan'); // 3
+		myCombo.Items.Add('Akan shared'); // 4
+// <<< Claude 2026-11-27 end
 		myCombo.ItemIndex := ord(CountryInheritanceName(myVal).value);
 	end;
 
@@ -931,7 +961,12 @@ uses
 		myCombo:= TComboBox(Component);
 		case myCombo.ItemIndex of	//what entry (which item) has currently been chosen
 			0: CountryInheritanceName(myVal).value := inher_Spain;
-			1: CountryInheritanceName(myVal).value := inher_Other;
+			1: CountryInheritanceName(myVal).value := inher_Catalonia;
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+			2: CountryInheritanceName(myVal).value := inher_Sweden;
+			3: CountryInheritanceName(myVal).value := inher_Akan;
+			4: CountryInheritanceName(myVal).value := inher_AkanShared;
+// <<< Claude 2026-11-27 end
 		end;
 	end;
 
@@ -991,7 +1026,7 @@ uses
 		selCohort := myCohorts[TComboBox(Component).ItemIndex];
 		g_pDEM_REG := getCohort_p (selCohort);
 		LongintName(myVal).value := selCohort;
-		ConfigForm.updateValues;
+		Application.QueueAsyncCall (@ConfigForm.AsyncUpdateValues, 0);
 	end;
 
 	procedure TCohortComboBoxChange.myCheckChanged;
@@ -1060,13 +1095,12 @@ uses
 		selTFR := myTFRs[TComboBox(Component).ItemIndex];
 		LongintName(myVal).value := selTFR;
 		g_GENPARAM.FIXED_FERTILITY_VALUE.value := selTFR;
-		ConfigForm.updateValues;
+		Application.QueueAsyncCall (@ConfigForm.AsyncUpdateValues, 0);
 	end;
 
 	procedure TFixedFertComboBoxChange.myCheckChanged;
 	begin
-		// This is not a parameter for the demographic regime
-		myVal.changed := FALSE;
+		LongintName(myVal).setChanged;
 	end;
 
 	procedure TFixedFertComboBoxChange.showChange;
@@ -1077,7 +1111,7 @@ uses
 	begin
 	end;
 
-	constructor TEditChange.Create (C: TComponent; p: GenericName; e: TNotifyEvent; minV: longint = 0; maxV: longint = 0);
+	constructor TEditChange.Create (C: TComponent; p: GenericName; e: TNotifyEvent; minV: double = 0; maxV: double = 0);
 	begin
 		inherited Create(C, p, e);
 
@@ -1086,7 +1120,7 @@ uses
 		minValue := minV;
 		maxValue := maxV;
 		checkValue := not ( (minValue = 0) and (maxValue = 0) );
-		if checkValue then Component.Hint := Component.Hint + LineEnding + '(Value between ' + IntToStr(minValue) + ' and ' + IntToStr(maxValue) + ' both included)';
+		if checkValue then Component.Hint := Component.Hint + LineEnding + '(Value between ' + FloatToStr(minValue) + ' and ' + FloatToStr(maxValue) + ' both included)';
 	end;
 
 	procedure TEditChange.SetOnChange (state: boolean);
@@ -1114,6 +1148,25 @@ uses
 		end;
 	end;
 
+	function TComponentChange.textAsShown: boolean;
+	begin
+		result := false;
+	end;
+
+	procedure TComponentChange.rememberText;
+	begin
+	end;
+
+	function TEditChange.textAsShown: boolean;
+	begin
+		result := (TEdit (Component).Text = shownText);
+	end;
+
+	procedure TEditChange.rememberText;
+	begin
+		shownText := TEdit (Component).Text;
+	end;
+
 	procedure TEditChange.mySetValue;
 	begin
 		case editType of
@@ -1132,7 +1185,11 @@ uses
 					TEdit (Component).text := StringName (myVal).value;
 				end;
 		end;
-		TEdit(Component).Alignment:= taRightJustify;
+		{set only when it differs: on Windows a change of alignment makes the box again, which
+		 then reports a change of its text}
+		if (TEdit(Component).Alignment <> taRightJustify) then
+			TEdit(Component).Alignment:= taRightJustify;
+		rememberText;
 	end;
 
 	procedure TEditChange.myGetValue;
@@ -1180,7 +1237,7 @@ uses
 				end;
 		end;
 		if errorValue then begin
-			ShowMessage('Only values between ' + IntToStr(minValue) + ' and ' + IntToStr(maxValue) + ' (both included) allowed');
+			ShowMessage('Only values between ' + FloatToStr(minValue) + ' and ' + FloatToStr(maxValue) + ' (both included) allowed');
 			mySetValue;
 		end;
 		
@@ -1220,7 +1277,7 @@ uses
 		end;
 	end;
 
-	constructor TComponentChangeValidateEntryEvent.Create (C: TComponent; p: GenericName; e: TValidateEntryEvent; mvs, mvd: longint; minV: longint = 0; maxV: longint = 1);
+	constructor TComponentChangeValidateEntryEvent.Create (C: TComponent; p: GenericName; e: TValidateEntryEvent; mvs, mvd: longint; minV: double = 0; maxV: double = 1);
 	begin
 		inherited Create(C, p);
 		mySetOnChange(e);
@@ -1292,9 +1349,9 @@ uses
 				NewValue := OldValue;
 			end;
 		end;
-		if (NewValue_double < minValue) or (NewValue_double > maxValue) then begin
+		if IsNan (NewValue_double) or IsInfinite (NewValue_double) or (NewValue_double < minValue) or (NewValue_double > maxValue) then begin
 			NewValue := OldValue;
-			ShowMessage('Only values between ' + IntToStr(minValue) + ' and ' + IntToStr(maxValue) + ' (both included) allowed');
+			ShowMessage('Only values between ' + FloatToStr(minValue) + ' and ' + FloatToStr(maxValue) + ' (both included) allowed');
 		end else if (OldValue <> NewValue) then begin
 			gConfigValuesEdited := True;
 			(ArrayOfDoubleName(myVal).value[aRow-1]) := NewValue_double;

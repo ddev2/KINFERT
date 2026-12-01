@@ -203,6 +203,8 @@ var
 
 const
 	kMaxSeries = 40;
+	{the kinship charts draw the last runs only, this many}
+	kKinshipRunsShown = 4;
 	kNoSeriesTitle = '';
 	kNoChartTitle = '';
 	kNoLegendTitle = '';
@@ -212,42 +214,80 @@ const
 	kNoOffsetX = 0;
 
 	procedure SaveToFile(ASeriesList: TChartSeriesList; AFileName: String);
-	const
-		off = 1;
+	{Writes the points of every series of a chart, tab separated. When all the series have the
+	 same X values, one X column is written followed by one column per series; otherwise each
+	 series has its own X and Y columns.
+	 The numbers are written with a decimal point whatever the language of the system.}
 	var
 		f: TextFile; // Used only by the main thread
-		i, n, nData, nSeries: Integer;
-		data: array of string;
-		aSerie: TChartSeries;
+		series: array of TChartSeries;
+		n, i, rows, res: integer;
+		line, title: string;
+		sharedX: boolean;
 	begin
-		try
-			AssignFile (f, AFileName);
-			Rewrite (f);
-			nSeries := ASeriesList.Count;
-			// we suppose for the moment that all the series have the same X
-			aSerie := TChartSeries (ASeriesList.Items[0]);
-			nData := aSerie.ListSource.Count;
-			SetLength (data{%H-}, nData + off);
-
-			data[0] := 'X';
-			for i := 0 to nData-1 do begin
-				data[i+off] := data[i+off] + FloatToStr (aSerie.ListSource.Item[i]^.X);
+		SetLength (series, 0);
+		rows := 0;
+		for n := 0 to ASeriesList.Count - 1 do
+			if (ASeriesList.Items[n] is TChartSeries) then begin
+				i := Length (series);
+				SetLength (series, i + 1);
+				series[i] := TChartSeries (ASeriesList.Items[n]);
+				rows := Max (rows, series[i].ListSource.Count);
 			end;
-			for n := 0 to nSeries-1 do begin
-				aSerie := TChartSeries (ASeriesList.Items[n]);
-				if aSerie.Title <> '' then
-					data[0] := data[0] + Tab + aSerie.Title
-				else
-					data[0] := data[0] + Tab + 'Y' + IntToStr(n);
-				for i := 0 to nData-1 do begin
-					data[i+off] := data[i+off] + Tab + FloatToStr (aSerie.ListSource.Item[i]^.Y);
+		if (rows = 0) then begin
+			ShowMessage ('There is nothing to save in this chart yet');
+			exit;
+		end;
+		sharedX := true;
+		for n := 1 to High (series) do begin
+			if (series[n].ListSource.Count <> series[0].ListSource.Count) then
+				sharedX := false
+			else
+				for i := 0 to series[0].ListSource.Count - 1 do
+					if (series[n].ListSource.Item[i]^.X <> series[0].ListSource.Item[i]^.X) then begin
+						sharedX := false;
+						break;
+					end;
+			if not sharedX then break;
+		end;
+		AssignFile (f, AFileName);
+		{$I-}
+		Rewrite (f);
+		{$I+}
+		res := IOResult;
+		if (res <> 0) then begin
+			ShowMessage ('The chart could not be saved to ' + AFileName + ' (error ' + IntToStr (res) + ')');
+			exit;
+		end;
+		try
+			if sharedX then line := 'X' else line := '';
+			for n := 0 to High (series) do begin
+				title := series[n].Title;
+				if (title = '') then title := 'Y' + IntToStr (n);
+				if sharedX then
+					line := line + Tab + title
+				else begin
+					if (n > 0) then line := line + Tab;
+					line := line + title + '_X' + Tab + title + '_Y';
 				end;
 			end;
-			for i := 0 to nData do
-				WriteLn(f, data[i]);
+			WriteLn (f, line);
+			for i := 0 to rows - 1 do begin
+				line := '';
+				if sharedX then line := FloatToStr (series[0].ListSource.Item[i]^.X, gFormatSettings);
+				for n := 0 to High (series) do begin
+					if sharedX or (n > 0) then line := line + Tab;
+					if (i < series[n].ListSource.Count) then begin
+						if not sharedX then
+							line := line + FloatToStr (series[n].ListSource.Item[i]^.X, gFormatSettings) + Tab;
+						line := line + FloatToStr (series[n].ListSource.Item[i]^.Y, gFormatSettings);
+					end else if not sharedX then
+						line := line + Tab;
+				end;
+				WriteLn (f, line);
+			end;
 		finally
 			CloseFile (f);
-			SetLength(data, 0 );
 		end;
 	end;
 
@@ -522,7 +562,9 @@ const
 		addLegend: boolean = false;
 		addTitle: boolean = false;
 		rangeValuesX: array [minMax] of longint;
+		oldSource: TComponent;
 	begin
+		try
 		if (n < 1) or (n > kMaxSeries) then exit;
 		addLegend := (n > 1);
 		addTitle := (par.chartTitle <> '');
@@ -572,6 +614,12 @@ const
 
 		manualLeftChartAxis := aChart.AxisList[2];
 		if High(par.labelsY) > 0 then begin
+			if (manualLeftChartAxis.Marks.Source is TListChartSource) and (manualLeftChartAxis.Marks.Source.Owner = aChart) and
+					(manualLeftChartAxis.Marks.Source.Name = '') then begin
+				oldSource := manualLeftChartAxis.Marks.Source;
+				manualLeftChartAxis.Marks.Source := nil;
+				oldSource.Free;
+			end;
 			ListChartSourceY := TListChartSource.Create(aChart);
 			for i := 0 to High(par.labelsY) do begin
 				ListChartSourceY.add(par.labelsY[i], par.labelsY[i]);
@@ -596,6 +644,12 @@ const
 
 		manualBottomCharAxis := aChart.AxisList[3];
 		if High(par.labelsX) > 0 then begin
+			if (manualBottomCharAxis.Marks.Source is TListChartSource) and (manualBottomCharAxis.Marks.Source.Owner = aChart) and
+					(manualBottomCharAxis.Marks.Source.Name = '') then begin
+				oldSource := manualBottomCharAxis.Marks.Source;
+				manualBottomCharAxis.Marks.Source := nil;
+				oldSource.Free;
+			end;
 			ListChartSourceX := TListChartSource.Create(aChart);
 			for i := 0 to High(par.labelsX) do begin
 				ListChartSourceX.add(par.labelsX[i], par.labelsX[i]);
@@ -626,6 +680,9 @@ const
 			aChart.Title.Visible := true;
 		end else begin
 			aChart.Title.Visible := false;
+		end;
+		finally
+			par.Free;
 		end;
 	end;
 
@@ -907,11 +964,11 @@ const
 						doubleToMinStringHelper (prop_pDemReg^.effSpacing.value[1] * 100) +
 						'% of women)',
 						'Monthly (lunar) probability of NOT using contraception', kNoSeriesTitle);
-			3:	Draw(Chart2, 1, prop_pDemReg^.AccDurationWaitingTime[1],
+			3:	Draw(Chart2, 1, prop_pDemReg^.AccDurationWaitingTime[2],
 						'Lunar months after second (mean waiting time: ' +
-						doubleToMinStringHelper (prop_pDemReg^.meanTimeSpacing.value[1]) +
+						doubleToMinStringHelper (prop_pDemReg^.meanTimeSpacing.value[2]) +
 						' years for ' +
-						doubleToMinStringHelper (prop_pDemReg^.effSpacing.value[1] * 100) +
+						doubleToMinStringHelper (prop_pDemReg^.effSpacing.value[2] * 100) +
 						'% of women)',
 						'Monthly (lunar) probability of NOT using contraception', kNoSeriesTitle);
 			{Three curves, because the model is relational. gSchedule_temporary_sterility is the
@@ -1081,13 +1138,20 @@ const
 		if KinFertForm.simulationRan then begin
 			runMsg := 'Simulation done. Values of run: ' + IntToStr (g_nRuns) + ', name: ' + g_FileName.value;
 			runMsgOutput := 'Number of simulations: ' + IntToStr (g_nRuns);
+			{Draw stops at kMaxSeries curves without a word, and the kinship charts show the last
+			 kKinshipRunsShown runs only; the status says so}
+			if (g_nRuns > kMaxSeries) then
+				runMsgOutput := runMsgOutput + ' (the charts show the first ' + IntToStr (kMaxSeries) + '; Reset to start again)';
 			if g_nRuns_aggrKinship > 0 then
 					runMsgOutputKinship := 'Number of simulations: ' + IntToStr (g_nRuns_aggrKinship)
 			else
 					runMsgOutputKinship := kNoResult;
+			if (g_nRuns_aggrKinship > kKinshipRunsShown) then
+				runMsgOutputKinship := runMsgOutputKinship + ' (the charts show the last ' + IntToStr (kKinshipRunsShown) + ')';
 		end
 		else begin
-			runMsg := 'Simulation not run. Using default values';
+			{after Reset the values shown are the ones in the dialogs, which Reset does not change}
+			runMsg := 'No simulation since start or Reset. Values shown: the current inputs';
 			runMsgOutput := kNoResult;
 			runMsgOutputKinship := kNoResult;
 		end;
@@ -1175,7 +1239,7 @@ const
 		totKin: double;
 		a: array of double;
 		chartTitle: string;
-		nSimulationShown: longint = 4;
+		nSimulationShown: longint = kKinshipRunsShown;
 		startSims: longint;
   		verticalLine: TConstantLine;
 	begin
@@ -1402,6 +1466,12 @@ const
 	 The rest are diagnostics of the machinery underneath, written to answer a question about
 	 the program rather than about the population, so they are offered only when the program
 	 runs from the IDE. gRunFromIDE is the same test the debugger traps and the dump files use.}
+// ==> Claude level 8  KF-150 DECISION-LOW
+//   KF-150: What the Children-Grooms diagnostics should measure
+//   The tab answers: of the searches the reconstruction made, how many found the cell they asked
+//   for. Is that the right question, and is the share by cohort and generation the right way to see
+//   it?
+// <== Claude end
 	procedure TGraphsForm.ChildGroomCreate;
 	begin
 		setLength (fChildGroomItem, 0);
@@ -1501,7 +1571,6 @@ const
 			dp.markerStyle := psCircle;
 		Draw (Chart5, n, ys, dp);
 		setSeriesXY (Chart5, n, xs, ys);
-		dp.Free;
 		setLength (xs, 0);
 		setLength (ys, 0);
 		result := true;
@@ -1533,7 +1602,6 @@ const
 					'kinship is built, so a run without kinship, or a window opened before the ' +
 					'first run, leaves them empty';
 		Draw (Chart5, 1, [0.0], dp);
-		dp.Free;
 	end;
 
 	{Replaces the points Draw wrote with the real cohorts on the x axis, so that a curve with
@@ -1667,7 +1735,6 @@ const
 			dp := TDrawParameters.Create ('Groom birth cohort', 'Unions');
 			dp.chartTitle := 'Unions produced, by groom cohort: no run yet';
 			Draw (Chart5, 1, [0.0], dp);
-			dp.Free;
 			exit;
 		end;
 		setLength (col{%H-}, nCohorts);
@@ -1685,7 +1752,6 @@ const
 		dp.labelsX := cLabelsXSpan (gFirstCohortGrooms - kStateRangeLengthLimit,
 					gFirstCohortGrooms - kStateRangeLengthLimit + nCohorts - 1);
 		DrawIntegers (Chart5, 1, col, dp);
-		dp.Free;
 		setLength (col, 0);
 
 		for i := 0 to 1 do begin
@@ -1717,6 +1783,7 @@ const
 	var
 		axis: TChartAxis;
 		src: TListChartSource;
+		oldSource: TComponent;
 		labels: arrayOfDouble;
 		i: longint;
 	begin
@@ -1737,6 +1804,12 @@ const
 		axis.visible := false;
 		axis := Chart5.AxisList[3];
 		labels := cLabelsXSpan (first, last);
+		if (axis.Marks.Source is TListChartSource) and (axis.Marks.Source.Owner = Chart5) and
+				(axis.Marks.Source.Name = '') then begin
+			oldSource := axis.Marks.Source;
+			axis.Marks.Source := nil;
+			oldSource.Free;
+		end;
 		src := TListChartSource.Create (Chart5);
 		for i := 0 to high (labels) do
 			src.add (labels[i], labels[i]);
@@ -1830,7 +1903,13 @@ const
 	begin
 		ACanvas.Brush.Style := bsSolid;
 		for cohortInd := 0 to length (supplyMap) - 1 do begin
-			g1.x := fPoolFirstCohort + cohortInd;
+			{the rows of the maps start at the first cohort of the whole pool; fPoolFirstCohort is
+			 the first cohort shown, after the empty cohorts were cropped, and placed a cell of 2020 at
+			 2035 when fifteen cohorts were cropped}
+			if (fPoolKind = kItemPoolMothers) then
+				g1.x := gPoolMotherFirstCohort + cohortInd
+			else
+				g1.x := gPoolBrideFirstCohort + cohortInd;
 			g2.x := g1.x + 1.0;
 			for ageInd := 0 to length (supplyMap [cohortInd]) - 1 do begin
 				supply := supplyMap [cohortInd, ageInd];
@@ -1951,8 +2030,17 @@ const
 	procedure TGraphsForm.ChildGroomChange(Sender: TObject);
 	var
 		item: longint;
+		dp: TDrawParameters;
 	begin
 		Chart5.ClearSeries;
+		{the counts drawn here are kept from the last run with kinship and are not cleared by
+		 Reset, so after Reset they would be drawn again while the status says there are no results}
+		if not KinFertForm.simulationRan then begin
+			dp := TDrawParameters.Create ('', '');
+			dp.chartTitle := 'No results since start or Reset';
+			Draw (Chart5, 1, [0.0], dp);
+			exit;
+		end;
 		{the position in the list is not the entry: see ChildGroomCreate}
 		item := kItemUnionsOffered;
 		if (ChildGroomList.ItemIndex >= 0) and (ChildGroomList.ItemIndex <= high (fChildGroomItem)) then

@@ -483,6 +483,13 @@ implementation
 
 		fromFile := partly (nOwn, 6, 'EDU_<level>_<sex>',
 					'the level of a person of that sex, by cohort');
+// ==> Claude level 2  KF-195 OPEN-LOW
+//   KF-195: Education mode 3 can draw a fallback before the partner is assigned
+//   In a real mode-3 run the founder-style fallback can be drawn before the partner whose education
+//   is needed has been assigned; tests with parents first pass, which does not settle the partner
+//   order. Make the order explicit (selected partner, row, fallback) without recursion between
+//   spouses, and test partner first and last, several unions and missing education.
+// <== Claude end
 		if (g_GENPARAM.eduKind.value = eduIntraFamily) then begin
 			if not partly (nPartner, 18, 'EDUPARTNER_<level>_<sex>_<level>',
 					'the level of the partner of a person of that level and sex') then
@@ -554,7 +561,16 @@ implementation
 			eduNone: edStatus := '';
 			eduStochastic: edStatus := edStatusStocha(randomGenerator);
 			eduCohort: edStatus := edStatusCohort(randomGenerator, pRelative);
+// ==> Claude level 1  KF-012 DECISION-MEDIUM
+//   KF-012 (was Plan 1.7, B2): Intra-family education mode: the cohort marginal binds only the top
+//   of each line of descent
+//   In eduIntraFamily the EDU_ proportions of a cohort bind only the people at the top of each line
+//   of descent; the levels among egos are those the parent-to-child matrix implies, not the
+//   proportions asked for. If that is not wanted, the matrix must be rescaled so that each cohort
+//   keeps its own marginal distribution, which is a model change rather than a repair. Decide and
+//   document it in Manual section 8.5.
 			eduIntraFamily: edStatus := edStatusIntraFamily(randomGenerator, p, pRelative);
+// <== Claude end
 			eduStochasticFamily: edStatus := edStatusStochaFamily(randomGenerator, pRelative);
 		end;
 	end;

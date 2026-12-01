@@ -1,22 +1,22 @@
 object KinOutputFields: TKinOutputFields
   Left = 118
-  Height = 434
+  Height = 513
   Top = 37
   Width = 258
   Caption = 'KinOutputFields'
-  ClientHeight = 434
+  ClientHeight = 513
   ClientWidth = 258
+  LCLVersion = '4.6.0.0'
   OnActivate = FormActivate
   OnCloseQuery = FormCloseQuery
   OnCreate = FormCreate
-  LCLVersion = '3.8.0.0'
   object opFieldsGroup: TGroupBox
     Left = 16
-    Height = 384
+    Height = 456
     Top = 8
     Width = 224
     Caption = 'Optional fields'
-    ClientHeight = 357
+    ClientHeight = 429
     ClientWidth = 214
     TabOrder = 0
     object yBirthSelect: TCheckBox
@@ -46,7 +46,7 @@ object KinOutputFields: TKinOutputFields
     object nChildrenSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 56
+      Top = 72
       Width = 135
       Caption = 'Number of children'
       TabOrder = 3
@@ -54,7 +54,7 @@ object KinOutputFields: TKinOutputFields
     object birthOrderSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 72
+      Top = 88
       Width = 87
       Caption = 'Birth order'
       TabOrder = 4
@@ -62,7 +62,7 @@ object KinOutputFields: TKinOutputFields
     object ageRelEgoSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 88
+      Top = 104
       Width = 161
       Caption = 'Age difference with ego'
       TabOrder = 5
@@ -70,7 +70,7 @@ object KinOutputFields: TKinOutputFields
     object ageDeathSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 104
+      Top = 120
       Width = 98
       Caption = 'Age at death'
       TabOrder = 6
@@ -78,7 +78,7 @@ object KinOutputFields: TKinOutputFields
     object ageUnionSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 120
+      Top = 136
       Width = 113
       Caption = 'Age at union(s)'
       TabOrder = 7
@@ -86,7 +86,7 @@ object KinOutputFields: TKinOutputFields
     object ageEndUnionSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 136
+      Top = 152
       Width = 152
       Caption = 'Age at end of union(s)'
       TabOrder = 8
@@ -94,7 +94,7 @@ object KinOutputFields: TKinOutputFields
     object causeEndSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 152
+      Top = 168
       Width = 151
       Caption = 'Cause end of union(s)'
       TabOrder = 9
@@ -102,7 +102,7 @@ object KinOutputFields: TKinOutputFields
     object ageMotherAtChildbirthSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 168
+      Top = 184
       Width = 178
       Caption = 'Age of mother at childbirth'
       TabOrder = 10
@@ -110,7 +110,7 @@ object KinOutputFields: TKinOutputFields
     object ageFatherAtChildbirthSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 184
+      Top = 200
       Width = 172
       Caption = 'Age of father at childbirth'
       TabOrder = 11
@@ -118,7 +118,7 @@ object KinOutputFields: TKinOutputFields
     object statusSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 200
+      Top = 216
       Width = 131
       Caption = 'Educational status'
       TabOrder = 12
@@ -126,7 +126,7 @@ object KinOutputFields: TKinOutputFields
     object cohortDemRegSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 216
+      Top = 232
       Width = 188
       Caption = 'Demographic Regime cohort'
       TabOrder = 13
@@ -134,7 +134,7 @@ object KinOutputFields: TKinOutputFields
     object motherUnionNumberSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 232
+      Top = 248
       Width = 135
       Caption = 'Mother union index'
       TabOrder = 14
@@ -142,7 +142,7 @@ object KinOutputFields: TKinOutputFields
     object shareHeirsSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 264
+      Top = 280
       Width = 89
       Caption = 'share heirs'
       TabOrder = 15
@@ -150,15 +150,15 @@ object KinOutputFields: TKinOutputFields
     object heirsSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 248
-      Width = 56
-      Caption = 'Heirs'
+      Top = 264
+      Width = 101
+      Caption = 'number heirs'
       TabOrder = 16
     end
     object kinTypeHeirsSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 280
+      Top = 296
       Width = 101
       Caption = 'kinType heirs'
       TabOrder = 17
@@ -166,15 +166,15 @@ object KinOutputFields: TKinOutputFields
     object decedentsSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 296
-      Width = 87
-      Caption = 'Decedents'
+      Top = 344
+      Width = 133
+      Caption = 'number decedents'
       TabOrder = 18
     end
     object shareDecedentsSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 312
+      Top = 360
       Width = 121
       Caption = 'share decedents'
       TabOrder = 19
@@ -182,16 +182,56 @@ object KinOutputFields: TKinOutputFields
     object kinTypeDecedentsSelect: TCheckBox
       Left = 8
       Height = 18
-      Top = 328
+      Top = 376
       Width = 133
       Caption = 'kinType decedents'
       TabOrder = 20
+    end
+    object yDeathFloatSelect: TCheckBox
+      Left = 8
+      Height = 18
+      Top = 56
+      Width = 131
+      Caption = 'Year of death float'
+      TabOrder = 21
+    end
+    object idHeirsSelect: TCheckBox
+      Left = 8
+      Height = 18
+      Top = 312
+      Width = 74
+      Caption = 'ids heirs'
+      TabOrder = 22
+    end
+    object idDecedentsSelect: TCheckBox
+      Left = 8
+      Height = 18
+      Top = 392
+      Width = 106
+      Caption = 'ids decedents'
+      TabOrder = 23
+    end
+    object yearHeirsSelect: TCheckBox
+      Left = 8
+      Height = 18
+      Top = 328
+      Width = 82
+      Caption = 'year heirs'
+      TabOrder = 24
+    end
+    object yearDecedentsSelect: TCheckBox
+      Left = 8
+      Height = 18
+      Top = 408
+      Width = 114
+      Caption = 'year decedents'
+      TabOrder = 25
     end
   end
   object OkBtn: TButton
     Left = 165
     Height = 25
-    Top = 400
+    Top = 472
     Width = 75
     Caption = 'OK'
     Default = True
@@ -201,7 +241,7 @@ object KinOutputFields: TKinOutputFields
   object AllNoneBtn: TToggleBox
     Left = 16
     Height = 25
-    Top = 400
+    Top = 472
     Width = 75
     Caption = 'All / none'
     TabOrder = 2

@@ -91,6 +91,7 @@ type
 		chk_conceptionInterval,
 		chk_birthWithinUnion,
 		chk_childrenInUnion,
+		chk_poolChildrenList,
 		{Fertility: heterogeneity of fecundability}
 		chk_fecundabilityDraws,
 		{Nuptiality}
@@ -161,6 +162,10 @@ type
 		chk_fer_intrauterineRisk,
 		chk_fer_stillbirthRisk,
 		chk_fer_waitingTimeMean,
+		chk_fer_pprTarget,
+		{Mortality: the deaths drawn for the newborns, and the tables they are drawn from}
+		chk_mor_e0Realised,
+		chk_mor_e0Table,
 		{Mortality: an input the run was given}
 		chk_mor_e0OutOfRange,
 		{Kinship: the cohort ranges the groom index is built on}
@@ -187,6 +192,13 @@ type
 		{N51}
 		chk_nup_stdNuptTooLow,
 		chk_nup_everInUnionZero,
+		{the schedule of ages at first union against what was asked for,
+		 the ages drawn against the schedule, the proportion ever in union, and the age at the end
+		 of a union}
+		chk_nup_ageUnionSchedule,
+		chk_nup_ageUnionRealised,
+		chk_nup_everInUnion,
+		chk_nup_endUnionOldestAge,
 		{EducationalLevel}
 		chk_edu_rowSumsToOne,
 		chk_edu_levelName,
@@ -202,6 +214,22 @@ type
 		chk_inh_noCommonAncestor,
 {Inheritance: what the two algorithms of the module agree about == end}
 		{everything reported through writeAndWait, which has no check id of its own}
+		{Traps that used to stop the debugger and record nothing}
+		chk_fec_emptyChildRecordInList,
+		chk_kin_firstUnionEndCause,
+		chk_kin_relativesCount,
+		chk_inh_inheritanceRecordMissing,
+		chk_inh_inheritanceTwice,
+		chk_inh_egoNotHeirOfPartner,
+		chk_inh_branchOrderBroken,
+		{Index clamps of initMotherhood and of the bride searches}
+		chk_kin_brideIndexAgeClamped,
+		chk_kin_groomIndexAgeClamped,
+		{the network of one ego, walked from the IDE only (checkKinship), and the shares of the heirs}
+		chk_kin_treeLinks,
+		chk_kin_treeParentAge,
+		chk_kin_treeUnionReciprocal,
+		chk_inh_heirShares,
 		chk_reportedProblem
 	);
 
@@ -223,13 +251,24 @@ type
 
 	 stops the debugger at the failing line, with that routine's variables in view, and
 	 stops there once rather than at every occurrence. The result can be discarded when no
-	 trap is wanted. breakOnFailure is defined in Defines.pas.
+	 trap is wanted. breakOnFailure is the procedure below.
 
 	 Note that the context is evaluated at every call, not only on failure, so pass plain
 	 variables rather than expressions that allocate or compute.}
 	function checkFalse (id: TCheckId; conditionThatMustNotHold: boolean; const context: array of const): boolean;
 	function checkTrue (id: TCheckId; conditionThatMustHold: boolean; const context: array of const): boolean;
 	function reportFailure (id: TCheckId; const context: array of const): boolean;
+	{Where the debugger stops on the first failure of a check (KF-253). Put a breakpoint, once,
+	 on the line marked in its body: Lazarus keeps it in the session file. When it stops there,
+	 the Call Stack window shows the failing line as the next frame; click that frame and the
+	 Locals window shows the variables of the routine that failed. Write the call on a line of
+	 its own, after then, so that a breakpoint can also be put on one call in particular:
+
+	     if checkFalse (chk_something, badCondition, ['woman ', idWoman]) then
+	         breakOnFailure;
+
+	 Outside the IDE (gRunFromIDE false) it does nothing.}
+	procedure breakOnFailure;
 
 	{A quantity against a target. Called from the main thread at the end of a run.}
 	procedure checkValue (id: TCheckId; observed, expected, tolerance: double);
@@ -285,6 +324,7 @@ const
 		'conceptionInterval',
 		'birthWithinUnion',
 		'childrenInUnion',
+		'poolChildrenList',
 		'fecundabilityDraws',
 		'unionIndexOfPartner',
 		'unionRecordOfPartner',
@@ -350,6 +390,9 @@ const
 		'intrauterineRisk',
 		'stillbirthRisk',
 		'waitingTimeMean',
+		'pprTarget',
+		'e0Realised',
+		'e0Table',
 		'e0OutOfRange',
 		'groomCohortRange',
 		'noBrideAvailable',
@@ -366,6 +409,10 @@ const
 		'meanAgeUnionDiff',
 		'stdNuptTooLow',
 		'everInUnionZero',
+		'ageUnionSchedule',
+		'ageUnionRealised',
+		'everInUnion',
+		'endUnionOldestAge',
 		'eduRowSumsToOne',
 		'eduLevelName',
 		'eduRelativeMissing',
@@ -379,6 +426,19 @@ const
 		'inhAscendantsSameDegree',
 		'inhNoCommonAncestor',
 {Inheritance: what the two algorithms of the module agree about == end}
+		'fecEmptyChildRecordInList',
+		'kinFirstUnionEndCause',
+		'kinRelativesCount',
+		'inhInheritanceRecordMissing',
+		'inhInheritanceTwice',
+		'inhEgoNotHeirOfPartner',
+		'inhBranchOrderBroken',
+		'kinBrideIndexAgeClamped',
+		'kinGroomIndexAgeClamped',
+		'kinTreeLinks',
+		'kinTreeParentAge',
+		'kinTreeUnionReciprocal',
+		'inhHeirShares',
 		'reportedProblem'
 	);
 
@@ -397,6 +457,7 @@ const
 		'the interval between two conceptions is not negative',
 		'a birth falls no more than a year after the end of the union',
 		'the number of children in a union matches the union list',
+		'the live births in the list of children of a woman of the pool, or of a mother made for a tree, match her number of children',
 		'the drawn levels of fecundability follow gDistrib_fecundability',
 		'the union index handed to getPartner is one the person has',
 		'the union record exists for an index the person has',
@@ -404,8 +465,10 @@ const
 		'Bad ageChildbearing in addToTFTtables',
 		'No mother!!',
 		'partner is nil in addWoman',
-		'no possible groom in getAgeUnionSelected',
-		'Bad value of ageUnionWomanInd in lookingForABrideByAgeAndCohort',
+//		'no possible groom in getAgeUnionSelected',
+//		'Bad value of ageUnionWomanInd in lookingForABrideByAgeAndCohort',
+		'a woman drawn from an index has a union at the age at union the index gave; when she has none, the union nearest in age is used',
+		'the age at union of a bride looked up in the bride index lies within kMinAgeUnion_women and kMaxAgeUnion_women; outside, the nearest age is used',
 		'Mismatch in number of children added in Arrays, women',
 		'age union bad for gMen_Women',
 		'Bad value for cohortMan in gMen_Women',
@@ -438,7 +501,7 @@ const
 		'Link not found',
 		'Problem with brides',
 		'Problem with children in checkChildren',
-		'union year out of range. Not useful in addUnionInfo',
+		'the year of a union entered in the index of unions by year lies within its range; outside, the union is entered at the nearest year',
 		'Problem dates in calcAgeAtBirthOfEgo',
 		'Not found lookingForRefChild',
 		'No women found at',
@@ -462,6 +525,9 @@ const
 		'conceptions end in a spontaneous abortion at the risk gIntrauterine_mortality_risk gives for the age',
 		'conceptions end in a stillbirth at the risk gStillbirth_mortality_risk gives for the age',
 		'every waiting time distribution built delivers the mean it was asked for',
+		'with PPR_TARGET, every parity progression ratio asked for is reached within its sampling error, or the run says why not',
+		'the mean age at death of the newborns is the life expectancy of the tables they are drawn from',
+		'the survival table built for a regime has the life expectancy the regime was given',
 		'the life expectancy asked for lies inside the model life table, 20 to 112 years',
 		'every union of a woman implies a groom born inside the groom cohort range',
 		'a bride can be found for the cohort and age at union asked for, or near them',
@@ -478,6 +544,10 @@ const
 		'the mean age at first union of men is high enough with respect to that of women for their schedule of ages at union to be built',
 		'the standard deviation of the schedule of ages at first union is positive, so the schedule it builds has positive densities',
 		'the proportion ever in union is above zero, so somebody enters a union and the schedule has a mean',
+		'the schedule of ages at first union of each regime has the mean, the standard deviation and the proportion ever in union asked for',
+		'the ages at first union drawn, or allotted in the FERTILITY model, have the mean and the standard deviation of the schedule',
+		'the proportion ever in union drawn, or allotted in the FERTILITY model, is the one of the schedule',
+		'the unions do not pile up at the end against the last age of the survival tables',
 		'each row of the three education distributions sums to one',
 		'the education status of a person is B, M or A',
 		'the person, the partner or the parent whose education level is needed is in the network',
@@ -491,6 +561,21 @@ const
 		'the ascendants who inherit all belong to the same generation, so that the nearest degree excludes the rest',
 		'ego and a lateral relative of ego have at least one ancestor in common on one of the two sides of ego''s family',
 {Inheritance: what the two algorithms of the module agree about == end}
+		'a list of children has no empty record before its tail',
+		'a first union ended by the death of ego is recorded with the cause end_by_death',
+		'the kinship network of an ego has as many relatives as were counted when it was built',
+		'the inheritance record of an heir for a decedent is found again when its share is set or read',
+		'a decedent is recorded only once among the inheritances of an heir',
+		'ego is accepted as heir of a partner who died without children',
+		'a block of checkEgoIsHeir runs only when the earlier branches of the first algorithm found no heir',
+		'the age at union of a woman entered in the bride index lies within kMinAgeUnion_women and kMaxAgeUnion_women; ' +
+			'outside, the union is entered at the nearest age of the index',
+		'the age at union of a man entered in, or looked up in, the groom index or the index of unions by year lies ' +
+			'within kMinAgeUnion_men and kMaxAgeUnion_men; outside, the nearest age of the index is used',
+		'every relative of a network appears once in its list, and the list ends',
+		'a parent is born before the child, and the mother is alive at the birth',
+		'the partner of a union of a relative has the same union recorded on his or her side',
+		'the heirs of the second algorithm are present, named once, with shares between 0 and 1 that sum to 1',
 		'no problem was reported through writeAndWait anywhere in the program'
 	);
 
@@ -499,6 +584,8 @@ const
 		ck_invariant, ck_invariant, ck_invariant, ck_invariant, ck_invariant,
 		ck_invariant, ck_invariant, ck_invariant, ck_invariant, ck_invariant,
 		ck_invariant, ck_invariant, ck_invariant,
+		{poolChildrenList: reached only inside the failing branch}
+		ck_failurePoint,
 		{Fertility: heterogeneity of fecundability}
 		ck_distribution,
 		{Nuptiality}
@@ -523,6 +610,8 @@ const
 		ck_distribution, ck_distribution, ck_distribution, ck_distribution,
 		ck_value, ck_value, ck_value,
 		ck_value,
+		ck_failurePoint,	{pprTarget}
+		ck_value, ck_value,
 		{e0 is tested on every call, so it is an invariant; a reported problem only ever
 		 appears when something went wrong, so it is a failure point}
 		ck_invariant, ck_invariant, ck_failurePoint,
@@ -541,6 +630,8 @@ const
 		 deviation of the schedule and the proportion ever in union, N51}
 		ck_failurePoint, ck_failurePoint,
 		ck_failurePoint, ck_failurePoint,
+		{the four checks of the age at first union and of the end of a union}
+		ck_value, ck_value, ck_value, ck_value,
 		{education: the sum of each row is a value against a target, the other four are failure
 		 points, N20, N18 and the five writeAndWait sites of EducationalLevel}
 		ck_value,
@@ -549,6 +640,10 @@ const
 		 the ascendant heirs, and the ancestor shared with a lateral relative}
 		ck_failurePoint, ck_failurePoint, ck_failurePoint, ck_failurePoint,
 		ck_failurePoint, ck_failurePoint,
+		ck_failurePoint, ck_failurePoint, ck_failurePoint,
+		ck_failurePoint, ck_failurePoint, ck_failurePoint, ck_failurePoint,
+		ck_failurePoint, ck_failurePoint,
+		ck_failurePoint, ck_failurePoint, ck_failurePoint, ck_failurePoint,
 		ck_failurePoint
 	);
 
@@ -611,6 +706,15 @@ var
 			end;
 			LeaveCriticalSection (verificationLock);
 		end;
+	end;
+
+	var
+		breakOnFailureCount: longint = 0;
+
+	procedure breakOnFailure;
+	begin
+		if gRunFromIDE then
+			Inc (breakOnFailureCount);	{the breakpoint goes on this line}
 	end;
 
 	function checkFalse (id: TCheckId; conditionThatMustNotHold: boolean; const context: array of const): boolean;

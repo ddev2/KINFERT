@@ -19,15 +19,16 @@ type
 		yearBirth: double;
 		nbChildren: longint;
 		unionStates: TUnionsType;
-		arrayChildren: arrayOfInfoChild;
 		pChildrenList: pInfoChildType;
 
 		Constructor Create(randomGenerator: TRandomNumberGenerator;
 						personId, cohortPerson, nC: longint;
 						ms: TUnionsType;
 						pCh: pInfoChildType;
-						const aC: arrayOfInfoChild;
-						ageUnionTrunc: double = 0.0); overload;
+						ageUnionTrunc: double = 0.0;
+						countInParityTable: boolean = true;
+						yearBirthGiven: double = kNotDefined	{the date of birth drawn before her fertility}
+						); overload;
 		Destructor Destroy(); override;
 		procedure truncateAtAge (ageUnionTrunc: double);
 		function mySize: longint;
@@ -65,6 +66,9 @@ var
 	gNilBlock: ArrayOfPersonMemoryBlock = nil;
 	
 implementation
+
+uses
+	Verification;
 
 	const
 		kNumWomen_Level3 = 10000;
@@ -125,6 +129,7 @@ begin
 	result := true;
 	while pChild <> nil do begin
 		if pChild^.check <> kInfoChildCheck then begin
+			result := false;	{a bad marker was reported and the list still passed}
 			writeAndWait ('ERROR ==> Bad pointer children list in checkChildrenList: ' + IntToStr (ind));
 			exit;
 		end;
@@ -146,6 +151,14 @@ begin
 		end;
 		pChild := pChild^.next;
 	end;
+	{a list shorter than the live births expected passed as well}
+	{counted in the verification table, with its first cases, and no longer written to the log
+	 one woman at a time: a fault that touches every woman of the pool wrote 1,881,352 lines in the
+	 v1880 run of 21 November 2026, and the window took hours to show them}
+	if result and (ind <> nC) then begin
+		result := false;
+		reportFailure (chk_poolChildrenList, ['live births in the list ', ind, ', number of children ', nC]);
+	end;
 end;
 
 	// This object copy info from a bride and, if ageUnionTrunc > 0, prepare her for the current groom
@@ -153,8 +166,10 @@ end;
         								personId, cohortPerson, nC: longint;
                                         ms: TUnionsType;
                                         pCh: pInfoChildType;
-                                        const aC: arrayOfInfoChild;
-                                        ageUnionTrunc: double = 0.0); overload;
+                                        ageUnionTrunc: double = 0.0
+										; countInParityTable: boolean = true
+										; yearBirthGiven: double = kNotDefined
+										); overload;
 	var
 		statutEndUnion: PartnershipStatusesType;
 
@@ -167,18 +182,30 @@ end;
 		idPerson := personId;
 		cohort := cohortPerson;
 		// the mother has a year of birth and we set a month of birth...
+		{the women of the pool have their date of birth drawn before their fertility,
+		 which needs it for the regime of their children; it is given here}
+		if yearBirthGiven >= 0 then
+			yearBirth := yearBirthGiven
+		else
 		yearBirth := cohort + randomGenerator.alea (0, 0.9999999999999999);
 		nbChildren := nC;
 		ms.copyMe (unionStates);
-		arrayChildren := aC;
-		if (arrayChildren = nil) or (length(arrayChildren) = 0) then
-			// we do not use array of children and we copy the linked list
-			pChildrenList := duplicateChildrenList (pCh)
-        else
-            // we have an arrayChildren and we use it to copy the childrenList
-			pChildrenList := duplicateChildrenList_AC (pCh, arrayChildren);
+		pChildrenList := duplicateChildrenList (pCh);
 
-		if (ageUnionTrunc <= 0) then
+		{The mothers that BACKFOR and the two CAMSIM algorithms simulate for one reference
+		 child come here with countInParityTable false: they are not women of the pool, and their
+		 parity, conditional on a birth at a given age, would inflate the table of the cohort.
+		 That table (distNbChildren of the regime) has no reader at present, so no result moves.}
+		if (ageUnionTrunc <= 0) and countInParityTable then
+//   The cohort parity table is inflated by the
+//   retro-simulated mothers
+//   TPersonMemoryBlock.Create calls incrementNbChildren on getCohort_p (cohort)^.distNbChildren
+//   whenever the truncation age is not positive, and infoRefChildToMotherAndSibling passes zero.
+//   Every mother created by LookingForMother_RealBACKFOR, _CAMSIM_1987 and _CAMSIM_1993 therefore
+//   adds an observation to the cohort parity distribution, which is then reported as if it
+//   described the pre-simulated population. Affects only runs with one of those algorithms. Safe
+//   repair: a parameter with a default value on the constructor, so the existing call sites behave
+//   as now. Decide now or after the algorithms have been seen to run.
 			incrementNbChildren (
 					getCohort_p(cohort)^.distNbChildren,
 					nbChildren,

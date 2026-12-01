@@ -91,36 +91,51 @@ begin
 
 end;
 
-procedure egoFamilies (text: string);
+{The list of egos typed in the box, as numbers separated by commas. The
+ answer is false, and the list unchanged, when an entry is not a whole number; an empty box
+ empties the list, which it could not do before.}
+function egoFamilies (text: string): boolean;
 var
-	n: longint;
   	A: TStringArray;
-    s: string;
-  	ind, x: longint;
+  	ind, x, nKept: longint;
+	newList: array of longint;
 begin
+	result := false;
  	removetrailingchars(text,[#13,#10]);
-	if length(text) > 0 then begin
+	newList := nil;
+	nKept := 0;
+	if length(trim(text)) > 0 then begin
 		A := text.Split(',');
-        n := length(A);
-		if n > 0 then begin
-			SetLength (gViewEgos, n);
-			for ind := 1 to n do
-                if length(A[ind-1]) > 0 then begin
-                    s := A[ind-1];
-                    x := strToInt(s);
-                    gViewEgos[ind-1] := gViewEgos[ind-1];
-					gViewEgos[ind-1] := x;
-				end;
-		end;
+		SetLength (newList, length(A));
+		for ind := 0 to length(A) - 1 do
+			if length(trim(A[ind])) > 0 then begin
+				if not TryStrToInt (trim(A[ind]), x) then exit;
+				newList[nKept] := x;
+				Inc (nKept);
+			end;
 	end;
+	SetLength (newList, nKept);
+	gViewEgos := newList;
+	result := true;
 end;
 
 procedure TUtilesForm.FormCloseQuery(Sender: TObject; var CanClose: boolean);
+{The three boxes are checked before anything is stored; a box that is not a whole
+ number keeps the dialog open, with a message, where StrToInt used to raise out of the close
+ handler after one of the globals had been changed.}
+var
+	fromEgo, toEgo: longint;
 begin
- CanClose := TRUE;
- gViewFromEgo := strToInt (TEdit (FindComponent ('FromEgoValue')).text);
- gViewToEgo := strToInt (TEdit (FindComponent ('ToEgoValue')).text);
- egoFamilies (TEdit (FindComponent ('EgoValues')).text);
+ CanClose := TryStrToInt (trim (TEdit (FindComponent ('FromEgoValue')).text), fromEgo) and
+		TryStrToInt (trim (TEdit (FindComponent ('ToEgoValue')).text), toEgo);
+ if CanClose then
+	CanClose := egoFamilies (TEdit (FindComponent ('EgoValues')).text);
+ if not CanClose then begin
+	ShowMessage ('The ego numbers must be whole numbers, the list separated by commas');
+	exit;
+ end;
+ gViewFromEgo := fromEgo;
+ gViewToEgo := toEgo;
 end;
 
 procedure TUtilesForm.BACKFORChange(Sender: TObject);
@@ -189,7 +204,7 @@ var
 begin
 	result := '';
     if (length(a) = 0) then
-    	exit ('0');
+    	exit ('');
 	if length (a) > 1 then begin
    		for ind := 0 to length (a)-2 do
    			result := result + IntToStr(a[ind]) + ',';

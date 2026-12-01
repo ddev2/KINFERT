@@ -39,7 +39,6 @@ uses
 	procedure calcSeparation (freqFin: double; var d: SeparationSettings);
 	
 	procedure calcNuptScaleFactor (minAge: longint; scaleFactor: double; var n: tabNuptVar);
-	procedure calcNuptScaleFactorRT (minAge, maxAge: longint; mean: double; var n: tabNuptVar);
 	procedure calcCelibacy (freqFin, scaleFactor: double; var n: NuptialitySettings);
 	procedure calcCelibacy_RT_woman (const values: array of ArrayParamSinglehood_RT_type; var n: NuptialitySettings);
 	procedure calcCelibacy_RT_man (const values: array of ArrayParamSinglehood_RT_type; var n: NuptialitySettings);
@@ -52,9 +51,8 @@ uses
 	function calc_ageUnion (randomGenerator: TRandomNumberGenerator;
                     		ageMin, ageMax: double;
                             prop_cel: tabSingleVar;
-                            singlehoodPossible: boolean = true): double;
+                            singlehoodPossible: boolean = true; includeLastAge: boolean = true): double;
 
-	function std_unionLinear (meanAgeUnionWomenLow, meanAgeUnionWomenHigh, stddevBasUnion, stddevHautUnion, mean: double): double;
 	function std_Logistic_Dani_2004 (mean, final_level: double): double;
 	function std_Campbell_Wood_1988 (mean: double): double;
 	function std_Coale_Rodriguez_Trussel (mean: double): double;
@@ -81,7 +79,26 @@ uses
 
 	function causesEndUnion (union: UnionAgeDurationsType): CausesEndUnionType;
 	procedure setCauseEndUnion (pRelative: pRelativeType; indUnion: longint; cause: CausesEndUnionType);
-	function ageWomenEndUnion (ages: TabAgeEvents; out statutEndUnion: PartnershipStatusesType): double;
+	function ageWomenEndUnion (ages: TabAgeEvents; out statutEndUnion: PartnershipStatusesType;
+				reportNoEnd: boolean = true): double;
+	procedure resetNuptialityCounts;
+	procedure scheduleOfFirstUnion (const prop_cel: tabSingleVar; ageMin, ageMax: longint;
+				out pEverInUnion, mean, meanSquares: double);
+	procedure recordEndOfUnion (ageEnd: double);
+var
+	{the ages at first union drawn by calc_ageUnion over the whole range of a sex, and what the
+	 schedule each one was drawn from gives for it. Ages are in thousandths of a year, squares in
+	 millionths of a year squared and probabilities in millionths. 64 bit and updated with the
+	 interlocked calls, since the worker threads of the kinship part draw ages at union too.
+	 gNupDraw_* counts every draw that ends in a union, the brides drawn with kNoSinglehood
+	 included; gNupEver_* counts only the draws in which staying single was possible.}
+	gNupDraw_n, gNupDraw_sum, gNupDraw_sumSquares,
+	gNupDraw_sumExpected, gNupDraw_sumExpectedSquares: array [Sex] of int64;
+	gNupEver_n, gNupEver_inUnion, gNupEver_sumExpected: array [Sex] of int64;
+	{the age of a woman at the end of each of her unions, by whole year, the last cell taking
+	 every age from kMaxAgeLife + 1 up; and the unions that have no end}
+	gEndUnion_count: array [0..kMaxAgeLife + 1] of int64;
+	gEndUnion_none: int64;
 
 	function numChildrenInUnion (pChild: pInfoChildType; nUnion: longint): longint;
 	procedure incrementTableUnions (
@@ -141,11 +158,23 @@ uses Memory;
 	  standard deviation of 6.583312236 builds the same curve as CoaleFirstUnion with a starting
 	  age of 10 and a scale factor of 1. A scale factor of one is therefore a standard deviation
 	  of 6.583312236 years, and the two are proportional, which is where kMinStdNuptSchedule
-	  below comes from. Worth knowing when reading that equivalence: at the mean of the standard,
-	  21.36 years, std_Coale_Rodriguez_Trussel returns 5.43 rather than 6.58, so the regression
-	  that turns a mean into a standard deviation and the standard deviation of the standard
-	  curve itself do not quite agree. Nothing in the program depends on their agreeing, but the
-	  20 per cent between them is unexplained.
+	  Worth knowing when reading that equivalence: at the mean of the standard, 21.36 years,
+	  std_Coale_Rodriguez_Trussel returns 5.43 rather than 6.58. The two do not contradict each
+	  other, they answer different questions. In the family of Coale and McNeil a schedule is the
+	  standard moved to a starting age a0 and stretched by k, so that its mean is a0 + 11.36 k and
+	  its standard deviation 6.583 k. The equivalence above takes a0 = 10, kMinAgeUnion, where a
+	  mean of 21.36 is k = 1. std_Coale_Rodriguez_Trussel is sqrt (43.34 (mean - 13.64) / 11.36),
+	  which differs from that in two ways. Its origin is 13.64, which is 25 - 11.36: it puts the
+	  standard shape at a mean of 25 years, where it returns 6.583, rather than at 21.36. And it
+	  takes the square root of 43.34 k rather than of 43.34 k squared, so it makes the variance,
+	  and not the standard deviation, proportional to k: it returns 6.583 sqrt (k). At 21.36,
+	  k = 0.68, which gives 5.43; a standard deviation proportional to k at the same origin would
+	  give 4.47. So the function is a rule that passes through a standard deviation of 6.583 at
+	  25 years and zero at 13.64 and rises with the square root of the distance between them,
+	  more slowly than the family of Coale and McNeil does at a fixed origin. Whether that is a
+	  deliberate choice or a slip is not written down. The schedule itself is not at fault: built
+	  with 5.43 at a mean of 21.36 and read back from its own densities, it has a standard
+	  deviation of 5.435 (the check chk_nup_ageUnionSchedule).
 
 	  WHERE THE THREE QUANTITIES COME FROM, AND WHAT EACH OF THEM HAS TO SATISFY
 
@@ -283,22 +312,12 @@ uses Memory;
 	function getAgeUnion (pRelative: pRelativeType; indUnion: longint): double;
 	var
 		UInfo: pUnionInfoType = nil;
-{$IFDEF addOldUnionType}
-		ageUnionOld: double;
-{$ENDIF}
 	begin
-{$IFDEF addOldUnionType}
-		ageUnionOld := pRelative^.ageUnion [indUnion];
-{$ENDIF}
 		UInfo := getUnionInfoByIndex (pRelative, indUnion);
 		if (UInfo = nil) then
 			result := kNotDefined
 		else
 			result := UInfo^.ageUnion;
-{$IFDEF addOldUnionType}
-		if ageUnionOld <> result then
-			writeAndWait('ERROR ==> Bad getAgeUnion');
-{$ENDIF}
 	end;
 
 	function getYearUnion (pRelative: pRelativeType; indUnion: longint): double;
@@ -370,16 +389,9 @@ uses Memory;
 	var
 		UInfo: pUnionInfoType = nil;
 	begin
-{$IFDEF addOldUnionType}
-		pRelative^.ageUnion [indUnion] := age;
-{$ENDIF}
 		UInfo := unionRecordForSetter (pRelative, indUnion, 'setAgeUnion');
 		if (UInfo = nil) then exit;
 		UInfo^.ageUnion := age;
-{$IFDEF addOldUnionType}
-		if pRelative^.ageUnion [indUnion] <> getUnionInfoByIndex (pRelative, indUnion)^.ageUnion then
-			writeAndWait('ERROR ==> Bad setAgeUnion');
-{$ENDIF}
 	end;
 	
 	procedure setYearUnion (pRelative: pRelativeType; indUnion: longint; year: double);
@@ -393,23 +405,13 @@ uses Memory;
 	
 	function getAgeEndUnion (pRelative: pRelativeType; indUnion: longint): double;
 	var
-{$IFDEF addOldUnionType}
-		oldAgeEndUnion: double;
-{$ENDIF}
 		UInfo: pUnionInfoType = nil;
 	begin
-{$IFDEF addOldUnionType}
-		oldAgeEndUnion := pRelative^.ageEndUnion [indUnion];
-{$ENDIF}
 		UInfo := getUnionInfoByIndex (pRelative, indUnion);
 		if (UInfo = nil) then
 			result := kNotDefined
 		else
 			result := UInfo^.ageEndUnion;
-{$IFDEF addOldUnionType}
-		if oldAgeEndUnion <> result then
-			writeAndWait('ERROR ==> Bad getAgeEndUnion');
-{$ENDIF}
 	end;
 	
 	function getYearEndUnion (pRelative: pRelativeType; indUnion: longint): double;
@@ -427,16 +429,9 @@ uses Memory;
 	var
 		UInfo: pUnionInfoType = nil;
 	begin
-{$IFDEF addOldUnionType}
-		pRelative^.ageEndUnion [indUnion] := age;
-{$ENDIF}
 		UInfo := unionRecordForSetter (pRelative, indUnion, 'setAgeEndUnion');
 		if (UInfo = nil) then exit;
 		UInfo^.ageEndUnion := age;
-{$IFDEF addOldUnionType}
-		if pRelative^.ageEndUnion [indUnion] <> getUnionInfoByIndex (pRelative, indUnion)^.ageEndUnion then
-			writeAndWait('ERROR ==> Bad setAgeEndUnion');
-{$ENDIF}
 	end;
 	
 	procedure setYearEndUnion (pRelative: pRelativeType; indUnion: longint; year: double);
@@ -453,9 +448,6 @@ uses Memory;
 		UInfo: pUnionInfoType = nil;
 	begin
 		result := nil;
-{$IFDEF addOldUnionType}
-		result := pRelative^.partners [indUnion];
-{$ENDIF}
 		if checkFalse (chk_nup_unionIndexOfPartner,
 				(indUnion < 0) or (indUnion > kMaxNbUnion) or (pRelative^.nUnions = 0),
 				['union ', indUnion, ', relative ', pRelative^.indNumber, ', unions ', pRelative^.nUnions]) then begin
@@ -471,10 +463,6 @@ uses Memory;
 			result := nil
 		else
 			result := UInfo^.partner;
-{$IFDEF addOldUnionType}
-		if pRelative^.partners [indUnion] <> getUnionInfoByIndex (pRelative, indUnion)^.partner then
-			writeAndWait('ERROR ==> Bad getPartner');
-{$ENDIF}
 	end;
 	
 	function getLastPartner (pRelative: pRelativeType): pRelativeType;
@@ -495,16 +483,9 @@ uses Memory;
 	var
 		UInfo: pUnionInfoType = nil;
 	begin
-{$IFDEF addOldUnionType}
-		pRelative^.partners [indUnion] := pPartner;
-{$ENDIF}
 		UInfo := unionRecordForSetter (pRelative, indUnion, 'setPartner');
 		if (UInfo = nil) then exit;
 		UInfo^.partner := pPartner;
-{$IFDEF addOldUnionType}
-		if pRelative^.partners [indUnion] <> getUnionInfoByIndex (pRelative, indUnion)^.partner then
-			writeAndWait('ERROR ==> bad setPartner');
-{$ENDIF}
 	end;
 	
 	function getIndUnion (pRelative, pPartner: pRelativeType): longint;
@@ -522,9 +503,6 @@ uses Memory;
 	var
 		UInfo: pUnionInfoType = nil;
 	begin
-{$IFDEF addOldUnionType}
-		result := pRelative^.endOfPartnership [indUnion];
-{$ENDIF}
 		UInfo := getUnionInfoByIndex (pRelative, indUnion);
 		if (UInfo = nil) then
 			result := no_union
@@ -536,9 +514,6 @@ uses Memory;
 	var
 		UInfo: pUnionInfoType = nil;
 	begin
-{$IFDEF addOldUnionType}
-		pRelative^.endOfPartnership [indUnion] := cause;
-{$ENDIF}
 		UInfo := unionRecordForSetter (pRelative, indUnion, 'setCauseEndUnion');
 		if (UInfo = nil) then exit;
 		UInfo^.endOfPartnership := cause;
@@ -611,6 +586,9 @@ uses Memory;
 		smam := kMinAgeUnion - 1.0 - (ageFinal) * prop_cel[ageFinal];
 		for age := kMinAgeUnion to ageFinal - 1 do
 			smam := smam + prop_cel[age];
+		if (1.0 - prop_cel[ageFinal] <= 0) then
+			raise EKinFertStop.Create ('nobody enters a union, so the mean age at union is not defined and ' +
+					'there is nothing to simulate: EVER_INUNION_PROP and EVER_INUNION_PROP_MEN must be above 0');
 		calcSmam := smam / (1.0 - prop_cel[ageFinal]);
 	end;
 
@@ -709,7 +687,15 @@ uses Memory;
 		 from it. The dialog applies the range of an individual age at union to these two
 		 parameters, 10 to 59 for women and 10 to 69 for men, which is deliberate and is not what
 		 a mean can take.}
+// ==> Claude level 1  KF-231 DECISION-LOW
+//   KF-231: Schedules cut at their ends do not give the mean and spread asked for
+//   The schedule is cut at the first and the last age at union and rescaled. For women the standard
+//   deviation falls more than 2 per cent short from a mean of about 31 (8.35 for 8.59 at 33), and the
+//   mean by 0.26 at 38; for men, whose schedule starts at 14, a mean of 19 gives 19.34. The check
+//   chk_nup_ageUnionSchedule reports it at the end of the run. Decide whether a mean in these ranges
+//   should be refused or reported when it is read, or left to the check.
 		procedure boundMeanAgeUnion (sexPerson: Sex; const sexLabel: string);
+// <== Claude end
 		var
 			meanHeld: double;
 		begin
@@ -951,7 +937,7 @@ if gRunFromIDE then
 	{BEWARE: also there is a problem, as variance is kept constant, when it should disminish with increasing value of fachEch}
 	{BEWARE: in this line the alternative Rodriguez / Trussel formulation may be prefered, as it uses the mean and variance
 	as the two function parameters}
-{
+(*
 #' The Coale-McNeil Nuptiality Model (Rodriguez implementation in R)
 #'
 #' Computes cumulative probabilities of union by age
@@ -960,7 +946,7 @@ if gRunFromIDE then
 #' @param stdev scalar representing standard deviation of age at union
 #' @param pem probability of ever in union, defaulting to 1
 #' @export
-pnupt <- function(age, mean, stdev, pem=1) {%H-}{
+pnupt <- function(age, mean, stdev, pem=1) {
   if(stdev <= 0)
 	stop("Standard deviation must be positive")
   if( pem <= 0 | pem > 1)
@@ -968,7 +954,7 @@ pnupt <- function(age, mean, stdev, pem=1) {%H-}{
   z <- (age - mean)/stdev
   pem * pgamma( exp(-1.896 * (z + 0.805)), shape=0.604, lower.tail = FALSE)
 }
-}
+*)
 
 	procedure CoaleFirstUnion (kMinAgeUnion: longint; freqFin, scaleFactor: double; var firstUnion: tabNuptVar);
 		var
@@ -1209,6 +1195,7 @@ This corresponds to values of the mean and variance of Coale age standard as giv
 			d.relRisk_separation_children_duration [twoChildrenMore, ind] := 0.0;
 		end;
 		
+{$push}{$warn 6018 off}	{the branch for 13 lunar months cannot be reached while kNbLunarMonths is 12; it is kept for that setting}
 		if (kNbLunarMonths = 13) then {%H-}begin
 			d.relRisk_separation_children_duration [oneChild, -11] := 1.0;
 			d.relRisk_separation_children_duration [oneChild, -6] := 0.15;
@@ -1226,9 +1213,11 @@ This corresponds to values of the mean and variance of Coale age standard as giv
 			d.relRisk_separation_children_duration [oneChild, 48] := 1.0;
 			d.relRisk_separation_children_duration [oneChild, kMaxDurationUnionInMonths] := 1.0;
 		end;
+{$pop}
 		
 		interpRelRisk (d.relRisk_separation_children_duration [oneChild]);
 		
+{$push}{$warn 6018 off}	{the branch for 13 lunar months cannot be reached while kNbLunarMonths is 12; it is kept for that setting}
 		if (kNbLunarMonths = 13) then {%H-}begin
 			d.relRisk_separation_children_duration [twoChildrenMore, -11] := 0.5;
 			d.relRisk_separation_children_duration [twoChildrenMore, -6] := 0.075;
@@ -1250,11 +1239,16 @@ This corresponds to values of the mean and variance of Coale age standard as giv
 			d.relRisk_separation_children_duration [twoChildrenMore, 105] := 0.85;
 			d.relRisk_separation_children_duration [twoChildrenMore, kMaxDurationUnionInMonths] := 1;
 		end;
+{$pop}
 
 		interpRelRisk (d.relRisk_separation_children_duration [twoChildrenMore]);
 
 	end;
 	
+	{A proportion of separation below 0 or above 1 cannot reach this procedure: the
+	 settings file, the dialog and the cohort file refuse it, and the search for the adjusted
+	 value gives a value from 0 to 0.99. The two tests below (0 or less means no separation, above
+	 1 is brought to 1) only protect the procedure.}
 	procedure calcSeparation (freqFin: double; var d: SeparationSettings);
 	const
 		duration100for100 = 60 * kNbLunarMonths; // duration at which we reach 100 %
@@ -1263,6 +1257,7 @@ This corresponds to values of the mean and variance of Coale age standard as giv
 		adjust: double;
 {$IFDEF DEBUG_SEPARATION}
 f: TFileType;
+fileOpen: boolean;
 {$ENDIF}		
 	begin
 		d.separationPossible := (freqFin > 0);
@@ -1291,12 +1286,8 @@ f: TFileType;
 			end;
 
 {$IFDEF DEBUG_SEPARATION}
-if checkDirResult () then begin
-  IOResult;
-  new (f);
-  f^.filenameWithPath := gPathToResult + 'SeparationInfo.txt';
-  assignFile (f.fileHandle, f^.filenameWithPath);
-  rewrite (f.fileHandle);
+fileOpen := checkDirResult () and openFileOut ('SeparationInfo.txt', 'SEPARATIONINFO', f, kAsyncFalse);
+if fileOpen then begin
   cWriteLn (f, 'cumul_separation first step');
   writeLnArrayOfDouble(f, tab, d.cumul_separation);
 end;
@@ -1309,8 +1300,10 @@ end;
 				d.cumul_separation [ind] := freqFin * d.cumul_separation [ind];
 			end;
 {$IFDEF DEBUG_SEPARATION}
+if fileOpen then begin
   cWriteLn (f, 'cumul_separation second step');
   writeLnArrayOfDouble(f, tab, d.cumul_separation);
+end;
 {$ENDIF}						
 			
 			for ind := 0 to kMaxDurationUnionInMonths-1 do
@@ -1322,23 +1315,21 @@ end;
 					d.monthly_risk_separation [ind] := 0;
 			end;
 {$IFDEF DEBUG_SEPARATION}
+if fileOpen then begin
   cWriteLn (f, 'monthly_risk_separation');
-  writeArrayOfDouble(f, tab, d.monthly_risk_separation, true);
+  writeLnArrayOfDouble(f, tab, d.monthly_risk_separation);
   f.Destroy;
+end;
 {$ENDIF}						
 			
 		end;
 	end;
 
 	function livingChild (pCurrInfoChildren: pInfoChildType; nbUnions, currMonth: longint): boolean;
+	{all the living children of the woman count, whatever the union they were born in. A pregnancy in
+	 progress counts too, since the record is dated to its end.}
 	begin
-		if pCurrInfoChildren^.motherUnionNumber = nbUnions then
-		begin
-			livingChild := pCurrInfoChildren^.deathChildSinceBirthOfMotherInMonths >= currMonth;
-		end else
-		begin
-			livingChild := false;
-		end;
+		livingChild := pCurrInfoChildren^.deathChildSinceBirthOfMotherInMonths >= currMonth;
 	end;
 	
 	function endBySeparation (randomGenerator: TRandomNumberGenerator;
@@ -1390,11 +1381,15 @@ end;
 				durationUnion := kMaxDurationUnionInMonths;
 		end;
 try // 1
-		if nbPregnanciesInCurrentUnion > 0 then
+		{the children of earlier unions count as well, so the list is read even when this union
+		 has had no pregnancy yet. The age of the youngest is taken in months since the end of
+		 the pregnancy, which is what durationUnion less the duration at that birth gave inside one
+		 union, and which also holds for a child of an earlier union.}
+		if (pCurrInfoChildren <> nil) then
 		begin
 			if livingChild (pCurrInfoChildren, unionStates.nbUnions, currMonth) then
 			begin
-				ageOfYoungerInMonths := durationUnion - pCurrInfoChildren^.durationUnion;
+				ageOfYoungerInMonths := currMonth - pCurrInfoChildren^.monthEndPregnancy;
 				nbChildren_Alive := nbChildren_Alive + 1;
 			end;
 			pInfoChildren := pCurrInfoChildren^.previous;
@@ -1402,6 +1397,9 @@ try // 1
 			begin
 				if livingChild (pInfoChildren, unionStates.nbUnions, currMonth) then
 				begin
+					{the age of the youngest LIVING child: the most recent record that is alive.}
+					if (nbChildren_Alive = 0) then
+						ageOfYoungerInMonths := currMonth - pInfoChildren^.monthEndPregnancy;
 					nbChildren_Alive := nbChildren_Alive + 1;
 				end;
 				pInfoChildren := pInfoChildren^.previous;
@@ -1458,16 +1456,6 @@ end;
 	procedure calcNuptScaleFactor (minAge: longint; scaleFactor: double; var n: tabNuptVar);
 	begin
 		CoaleFirstUnion(minAge, 0, scaleFactor, n);
-
-		adjustTabNupt (1, n);
-	end;
-
-	procedure calcNuptScaleFactorRT (minAge, maxAge: longint; mean: double; var n: tabNuptVar);
-	var
-		stdv: double;
-	begin
-		stdv := std_Coale_Rodriguez_Trussel (mean);
-		RodTrussFirstUnion(minAge, maxAge, 0.0, mean, stdv, n);
 
 		adjustTabNupt (1, n);
 	end;
@@ -1549,31 +1537,153 @@ end;
 		end;
 	end;
 
+	procedure resetNuptialityCounts;
+	{once at the start of a run, from resetFertilityCounts}
+	var
+		aSex: Sex;
+		age: longint;
+	begin
+		for aSex := low (Sex) to high (Sex) do begin
+			gNupDraw_n [aSex] := 0;
+			gNupDraw_sum [aSex] := 0;
+			gNupDraw_sumSquares [aSex] := 0;
+			gNupDraw_sumExpected [aSex] := 0;
+			gNupDraw_sumExpectedSquares [aSex] := 0;
+			gNupEver_n [aSex] := 0;
+			gNupEver_inUnion [aSex] := 0;
+			gNupEver_sumExpected [aSex] := 0;
+		end;
+		for age := low (gEndUnion_count) to high (gEndUnion_count) do
+			gEndUnion_count [age] := 0;
+		gEndUnion_none := 0;
+	end;
+
+	procedure scheduleOfFirstUnion (const prop_cel: tabSingleVar; ageMin, ageMax: longint;
+				out pEverInUnion, mean, meanSquares: double);
+	{The distribution calc_ageUnion draws from when it is given the whole range of a sex, ageMin
+	 to ageMax, with includeLastAge: the probability of entering a union, then the mean and the
+	 mean square of the age at union of those who do. Whole age a has the weight
+	 prop_cel [a] - prop_cel [a + 1], and inside the year the draw is spread as calc_ageUnion
+	 spreads it: evenly over a - 0.5 to a + 0.5, except at the first age, where half of the draws
+	 fall evenly on a to a + 1 and the other half on a to a + 0.5, and at the last age, where all
+	 of them fall on a - 0.5 to a. For each age, shift is the mean distance of the draw from a and
+	 spread its mean square distance from a.}
+	var
+		age, ageEnd: longint;
+		weight, total, shift, spread: double;
+	begin
+		ageEnd := min (ageMax + 1, high (prop_cel));
+		pEverInUnion := 1.0 - prop_cel [ageEnd];
+		total := 0.0;
+		mean := 0.0;
+		meanSquares := 0.0;
+		for age := ageMin to ageEnd - 1 do begin
+			weight := prop_cel [age] - prop_cel [age + 1];
+			if (age = ageMin) then begin
+				shift := 0.375;
+				spread := 5.0 / 24.0;
+			end else if (age = ageMax) then begin
+				shift := -0.25;
+				spread := 1.0 / 12.0;
+			end else begin
+				shift := 0.0;
+				spread := 1.0 / 12.0;
+			end;
+			total := total + weight;
+			mean := mean + weight * (age + shift);
+			meanSquares := meanSquares + weight * (age * age + 2.0 * age * shift + spread);
+		end;
+		if (total > 0.0) then begin
+			mean := mean / total;
+			meanSquares := meanSquares / total;
+		end;
+	end;
+
+	procedure recordEndOfUnion (ageEnd: double);
+	{the age of a woman at the end of one of her unions}
+	var
+		age: longint;
+	begin
+		if (ageEnd = kNotDefined) then begin
+			InterLockedIncrement64 (gEndUnion_none);
+			exit;
+		end;
+		age := max (0, min (high (gEndUnion_count), trunc (ageEnd)));
+		InterLockedIncrement64 (gEndUnion_count [age]);
+	end;
+
 	function calc_ageUnion (randomGenerator: TRandomNumberGenerator;
                             ageMin, ageMax: double;
                             prop_cel: tabSingleVar;
-                            singlehoodPossible: boolean = true): double;
+                            singlehoodPossible: boolean = true; includeLastAge: boolean = true): double;
 	var
 		dummy: double;
 		age: agesSingle;
-		ageMin_int, ageMax_int: agesSingle;
+		ageMin_int, ageMax_int, ageEnd: agesSingle;
+		counted: boolean;
+		sexDrawn: Sex;
+		pEver, meanExpected, meanSquaresExpected: double;
+		thousandths: int64;
 	begin
 		ageMin_int := trunc (ageMin);
 		ageMax_int := round (ageMax);
+		{prop_cel [a] is the proportion still single at exact age a, before the unions of age a. The
+		 last age of the schedule (74 for women, 79 for men) was left out: the proportion single was
+		 read at its start, so its unions were lost and fewer people entered a union than asked
+		 (ChatGPT audit NE-03). It is now read at the end of the last age. BACKFOR asks for a union
+		 before the age at childbearing and keeps the old reading (includeLastAge false).}
+		if includeLastAge then
+			ageEnd := min (ageMax_int + 1, high (prop_cel))
+		else
+			ageEnd := ageMax_int;
 	// prop_cel is a monotonically decreasing function
+		{the draw is counted for the checks when it covers the whole range of a sex,
+		 which is how the network draws its ages at first union. The two ranges start at different
+		 ages, 10 and 14, so the first age says which sex it is. BACKFOR draws below an age at
+		 childbearing and is left out.}
+		counted := includeLastAge and (ageMin = ageMin_int) and (ageMax = ageMax_int) and
+				(((ageMin_int = kMinAgeUnion_women) and (ageMax_int = kMaxAgeUnion_women)) or
+				 ((ageMin_int = kMinAgeUnion_men) and (ageMax_int = kMaxAgeUnion_men)));
+		sexDrawn := woman;
+		pEver := 0.0;
+		meanExpected := 0.0;
+		meanSquaresExpected := 0.0;
+		if counted then begin
+			if (ageMin_int = kMinAgeUnion_men) then
+				sexDrawn := man;
+			scheduleOfFirstUnion (prop_cel, ageMin_int, ageMax_int, pEver, meanExpected, meanSquaresExpected);
+		end;
 		result := kNotDefined;
 		if singlehoodPossible then begin
 			dummy := randomGenerator.alea0;
-			if dummy < prop_cel[ageMax_int] then
+			if counted then begin
+				InterLockedIncrement64 (gNupEver_n [sexDrawn]);
+				InterLockedExchangeAdd64 (gNupEver_sumExpected [sexDrawn], round (1.0e6 * pEver));
+				if (dummy >= prop_cel[ageEnd]) then
+					InterLockedIncrement64 (gNupEver_inUnion [sexDrawn]);
+			end;
+			if dummy < prop_cel[ageEnd] then
 				exit;
 		end;
-		dummy := randomGenerator.alea(prop_cel[ageMin_int], prop_cel[ageMax_int]);
+		dummy := randomGenerator.alea(prop_cel[ageMin_int], prop_cel[ageEnd]);
 		age := ageMin_int;
-		while (age < kMaxAgeUnion) and (dummy < prop_cel[age + 1]) do
+		while (age < ageEnd - 1) and (dummy < prop_cel[age + 1]) do
 			age := age + 1;
 		result := min (ageMax, max(ageMin, age + randomGenerator.alea(0, 0.9999999999) - 0.5));
 		if (result = ageMin_int) then
 			result := result + randomGenerator.alea(0, 0.9999999999);
+		{the upper half of the last age lies beyond ageMax: it is spread over the lower half of that
+		 year instead of piling up at ageMax}
+		if includeLastAge and (age = ageMax_int) and (result >= ageMax) then
+			result := ageMax - randomGenerator.alea (0, 0.4999999999);
+		if counted then begin
+			thousandths := round (1000.0 * result);
+			InterLockedIncrement64 (gNupDraw_n [sexDrawn]);
+			InterLockedExchangeAdd64 (gNupDraw_sum [sexDrawn], thousandths);
+			InterLockedExchangeAdd64 (gNupDraw_sumSquares [sexDrawn], thousandths * thousandths);
+			InterLockedExchangeAdd64 (gNupDraw_sumExpected [sexDrawn], round (1000.0 * meanExpected));
+			InterLockedExchangeAdd64 (gNupDraw_sumExpectedSquares [sexDrawn], round (1.0e6 * meanSquaresExpected));
+		end;
 	end;
 		
 	function std_Campbell_Wood_1988 (mean: double): double;
@@ -1612,7 +1722,14 @@ end;
 		std_Logistic_Dani_2004 := sqrt (std);
 	end;
 
+// ==> Claude level 1  KF-230 DECISION-LOW
+//   KF-230: Where the default rule for the standard deviation of the age at union comes from
+//   sqrt (43.34 (mean - 13.64) / 11.36) passes through 6.583 at a mean of 25 and grows with the
+//   square root of k, not with k as in the family of Coale and McNeil (see the overview at the top
+//   of this unit). Its source is not written down. State it, or replace the rule, before the paper:
+//   it is the default whenever STD_DEV_AGE_UNION is -1.
 	function std_Coale_Rodriguez_Trussel (mean: double): double;
+// <== Claude end
 	{returns exactly zero at a mean of 13.64}
 	{Zero at a mean of kZeroStd_Coale_Rodriguez_Trussel, and mirrored below it by the absolute
 	 value, so a mean of 12 returns the standard deviation of a mean of 15.28. The range the two
@@ -1622,22 +1739,7 @@ end;
 	begin
 		std_Coale_Rodriguez_Trussel := sqrt (43.34 * abs ( mean - kZeroStd_Coale_Rodriguez_Trussel ) / 11.36);
 	end;
-	
-	function std_unionLinear (meanAgeUnionWomenLow, meanAgeUnionWomenHigh, stddevBasUnion, stddevHautUnion, mean: double): double;
-	{Returns whatever the two standard deviations the user gives interpolate to, zero included,
-	 and returns stddevBasUnion unchanged when the two mean ages are equal. It is the one of the
-	 four with no caller today.}
-	var
-		std : double;
-	begin
-		if ( meanAgeUnionWomenHigh = meanAgeUnionWomenLow ) then begin
-			std := stddevBasUnion;
-		end else begin
-			std := stddevBasUnion + ( (mean) - meanAgeUnionWomenLow ) * ( stddevHautUnion - stddevBasUnion) / ( meanAgeUnionWomenHigh - meanAgeUnionWomenLow );
-		end;
-		std_unionLinear := std;
-	end;
-		
+			
 	function repartnering (randomGenerator: TRandomNumberGenerator;
                             sex_individual: Sex;
                             currUnionState: UnionAgeDurationsType;
@@ -1882,7 +1984,8 @@ end;
 			causesEndUnion := no_union;
 	end;
 
-	function ageWomenEndUnion (ages: TabAgeEvents; out statutEndUnion: PartnershipStatusesType): double;
+	function ageWomenEndUnion (ages: TabAgeEvents; out statutEndUnion: PartnershipStatusesType;
+				reportNoEnd: boolean = true): double;
 	{A union ends at the earliest of three events: the woman's own death, the death of her
 	 partner expressed on her age scale, and a separation. Any of the three can be kNotDefined,
 	 which is a sentinel and not an age, so each one is tested before it is used and the earliest
@@ -1936,7 +2039,7 @@ end;
 			statutEndUnion := separated;
 		end;
 
-		if (result = kNotDefined) then
+		if (result = kNotDefined) and reportNoEnd then
 			if reportFailure (chk_nup_unionHasNoEnd,
 					['union at age ', ageUnion, ' of a woman with no age at death, whose partner ',
 					 'has no age at death either, and with no separation recorded']) then

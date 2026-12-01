@@ -1,0 +1,26 @@
+*************************************************************************
+* Supervisory file written by KinFert for the run KDS_1898, cohort of egos 1898
+* on 2026-11-30. Rates of the run (stable population): see run_socsim.R.
+* The same as KDS_1898.sup, with a minimum birth interval and heterogeneous fertility.
+*************************************************************************
+segments  1
+input_file presim
+
+random_father 1
+marriage_after_childbirth 0
+marriage_eval distribution
+marriage_queues 1
+* heterogeneous fertility: each woman has a multiplier of her birth rates (mean 1),
+* drawn independently of her mother's (alpha 0, betaT 1, the defaults)
+hetfert 1
+* minimum birth interval of 12 months; Socsim raises the rates to keep the fertility
+bint 12
+* proportion of boys at birth, as in KinFert
+proportion_male 0.512
+
+* 300 years, for complete kinship networks
+duration 3600
+include rates/fert
+include rates/marriage
+include rates/mort
+run

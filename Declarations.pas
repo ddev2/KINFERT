@@ -5,7 +5,7 @@ uses
 	{$IFDEF UNIX}
 	cthreads,
 	{$ENDIF}
-	Classes, SysUtils;
+	Classes, SysUtils, Math;
 	
 {DECLARATIONS_CONST}
 const
@@ -80,7 +80,7 @@ const
 
 	{Completed fertility. CTFR is computed from the parity progression ratios and shown read only.}
 	kMinCTFR = 0;
-	kMaxCTFR = 100;					{Suggestion of 18 September withdrawn on 29 September: it named
+	kMaxCTFR = 50;					{Suggestion of 18 September withdrawn on 29 September: it named
 									 kMaxNbChildrenCalc, 15, which is not the largest number of
 									 children the model gives a woman but the last cell of the
 									 reporting and calculation axes, where every higher parity is
@@ -88,11 +88,24 @@ const
 									 each year of the fertile span, which is 50. A mean completed
 									 fertility cannot pass that either, so 50 is the defensible
 									 limit and 100 is twice it. The field is computed and shown
-									 read only, so the limit never binds}
+									 read only, so the limit never binds} // suggested, old value: 100
 
 	{Size of a run: NWOMEN and NEGO}
 	kMinPopulationSize = 100;
 	kMaxPopulationSize = 1000000;
+
+	{Step between two birth cohorts of egos, STEP_COHORT. A step of 0 never reaches the last
+	 cohort; the upper end only keeps the dialog's hint readable}
+	kMinStepCohort = 1;
+	kMaxStepCohort = 100;
+
+	{Number of egos between two progress lines in the log, MODEGO}
+	kMinModEgo = 1;
+	kMaxModEgo = kMaxPopulationSize;
+
+	{The schedules initFixedFertility defines, FIXED_FERTILITY_VALUE}
+	kMinFixedFertilityValue = 1;
+	kMaxFixedFertilityValue = 4;
 
 	{Life expectancy at birth of each sex}
 	kMinLifeExpectancy = 20;
@@ -104,13 +117,11 @@ const
 	 these two parameters and which is wider than a mean can take. The narrower range a schedule
 	 can actually be built from is kMinMeanAgeUnionSchedule to kMaxMeanAgeUnionSchedule in
 	 Nuptiality, applied to each mean as it arrives; the block at the top of that unit's
-	 implementation explains where both ends come from.
-	 Claude suggestion, for both pairs: 15 and 40, which would bring the range the user is
-	 offered into line with the range the schedule accepts.}
-	kMinMeanAgeUnion = 10;
-	kMaxMeanAgeUnion = 59;			{women}
-	kMinMeanAgeUnionMen = 10;
-	kMaxMeanAgeUnionMen = 69;		{men}
+	 implementation explains where both ends come from.}
+	kMinMeanAgeUnion = 15; // suggested, old value: 10
+	kMaxMeanAgeUnion = 40;			{women} // suggested, old value: 59
+	kMinMeanAgeUnionMen = 15; // suggested, old value: 10
+	kMaxMeanAgeUnionMen = 40;		{men} // suggested, old value: 69
 
 	{Proportion ever in union, by the end of the ages at which a union can start}
 	kMinEverInUnionProp = 0;
@@ -118,9 +129,8 @@ const
 
 	{Standard deviation of the age at first union, in years}
 	kMinStdDevAgeUnion = 1;
-	kMaxStdDevAgeUnion = 100;		{Claude suggestion: 20. Observed standard deviations of the age
-									 at first union lie between about three and eight years, and a
-									 hundred years is longer than a life}
+	kMaxStdDevAgeUnion = 20;		{Observed standard deviations of the age
+									 at first union lie between about three and eight years} // suggested, old value: 100
 
 	{Number of steps over which a parameter is interpolated between its low and high values:
 	 every NSTEP_ parameter}
@@ -139,13 +149,22 @@ const
 	kMinRepartneringProp = 0;
 	kMaxRepartneringProp = 1;
 
-	{The two parameters of the Lesthaeghe and Page model of amenorrhea}
-	kMinAmenorrheaParam = -100;
-	kMaxAmenorrheaParam = 100;
+	{The two parameters of the Lesthaeghe and Page (1980) model of amenorrhea. Their
+	 Appendix Table A gives alpha from -2.07 to +0.79 and beta from 0.64 to 1.29 for populations
+	 that breastfeed, and footnote 23 alpha = -3.9 and -4.2 with beta = 1.6 and 1.9 for women who
+	 do not. The limits are whole numbers, as every limit of this block must be, since the dialog
+	 takes whole numbers: alpha from -5 to 1, and beta from 0 to 2, although no population in the
+	 paper has a beta below 0.6.}
+	kMinAmenorrheaAlpha = -5;
+	kMaxAmenorrheaAlpha = 1;
+	kMinAmenorrheaBeta = 0;
+	kMaxAmenorrheaBeta = 2;
 
 	{Length of the fixed amenorrhea, in lunar months, when FIXED_AMENORRHEA is on}
 	kMinFixedAmenorrheaMonths = 0;
-	kMaxFixedAmenorrheaMonths = 100;
+	{the table of amenorrhea has kMaxMonthTemporarySterility + 1 = 45 cells, the last one always
+	 0, so 43 months is the longest duration it can give.}
+	kMaxFixedAmenorrheaMonths = 43;
 
 	{Effectiveness of contraception, and the proportion of couples practising it}
 	kMinContraceptionProp = 0;
@@ -157,15 +176,8 @@ const
 	kMaxWaitingTimeYears = 8;
 
 	{Proportion female at birth}
-	kMinPropWomenAtBirth = 0;
-	kMaxPropWomenAtBirth = 1;		{Claude suggestion: no observed sex ratio at birth puts the
-									 proportion female outside 0.45 to 0.55, and a value of 0 or 1
-									 makes a population of one sex. The pair cannot say that while
-									 the dialog takes whole numbers}
-
-	{Number of bootstrap replicates}
-	kMinBootstrapRuns = 1;
-	kMaxBootstrapRuns = 1000000;
+	kMinPropWomenAtBirth = 0.45; // suggested, old value: 0
+	kMaxPropWomenAtBirth = 0.55; // suggested, old value: 1
 
 	{The two parameters that decide how a real number is written}
 	kMinFloatingPointPrecision = 1;
@@ -175,10 +187,9 @@ const
 									 point to stop at, which was N45}
 
 	{Ages of the women the fertility survey file covers}
-	kMinFertSurveyAge = 1;
+	kMinFertSurveyAge = 10; // suggested, old value: 1
 	kMaxFertSurveyAgeMin = 30;
-	kMaxFertSurveyAgeMax = 99;		{Claude suggestion: kMinAgeFert and kMaxAgeFert, 10 and 59, the
-									 ages at which the model has any fertility to report}
+	kMaxFertSurveyAgeMax = 59;		// suggested, old value: 99
 
 	{Largest number of unions and of births the output files show one person having}
 	kMinOutputMaxNumUnion = 1;
@@ -195,8 +206,7 @@ const
 
 	{Number of threads a run may use}
 	kMinThreadsUsed = 1;
-	kMaxThreadsUsed = 999999;		{Claude suggestion: 1024. Nothing is gained beyond the number of
-									 logical processors, which is the default}
+	kMaxThreadsUsed = 1024;		// suggested, old value: 999999
 
 	{Age at which every woman becomes sterile when FIXED_DEFINITIVE_STERILITY is on}
 	kMinAgeFixedSterility = 26;
@@ -205,10 +215,8 @@ const
 	{Age at which every woman enters a union when FIXED_AGE_UNION is on. The dialog attaches this
 	 pair to the checkbox rather than to the value, where it decides nothing; the pair is here so
 	 that the dialog and this unit still name the same numbers.}
-	kMinFixedAgeUnion = 1;
-	kMaxFixedAgeUnion = 50;			{Claude suggestion: kMinAgeUnion and kMaxAgeUnion_women, since
-									 the value is an age at union and is truncated to index the
-									 schedule}
+	kMinFixedAgeUnion = kMinAgeUnion; // suggested, old value: 1
+	kMaxFixedAgeUnion = kMaxAgeUnion_women;	// suggested, old value: 50
 
 	{The parity progression ratios. The other three array fields of the dialog take the pairs of
 	 what they measure: the effectiveness of stopping contraception and the proportion using
@@ -314,11 +322,17 @@ type
 	FieldNamesTypes = (	fn_yBirth, fn_mBirth, fn_yBirthFloat, fn_yDeathFloat, fn_nChildren, fn_birthOrder, fn_ageRelEgo, fn_ageDeath, fn_ageUnion,
 						fn_ageEndUnion, fn_causeEnd,
 						fn_ageMotherAtChildbirth, fn_ageFatherAtChildbirth, fn_status, fn_cohortDemReg, fn_motherUnionNumber,
-						fn_heirs, fn_shareHeirs, fn_kinHeirs, fn_decedents, fn_shareInheritance, fn_kinDecedents);
+						fn_heirs, fn_shareHeirs, fn_kinHeirs, fn_decedents, fn_shareInheritance, fn_kinDecedents,
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+//						fn_idHeirs, fn_idDecedents);	{the person numbers of ego's heirs and of ego's decedents}
+						fn_idHeirs, fn_idDecedents,	{the person numbers of ego's heirs and of ego's decedents}
+						fn_yearHeirs, fn_yearDecedents);	{the year each share is received: the year of the death,
+															 or, for a Swedish deferred inheritance, the year of the
+															 death of the surviving partner}
+// <<< Claude 2026-11-27 end
 	FieldSetType = set of FieldNamesTypes;
 	
-	typeOfHeirs = (th_doNotApply, th_none, th_childrenTree, th_ascendantsTree, th_partner, th_siblingsTree, th_auntUncleTree, th_grandAuntUncleTree);
-	//typeEgoAsHeir = (eh_doNotApply, eh_notHeir, eh_indirectHeir, eh_directHeir, eh_onlyHeir);
+	typeOfHeirs = (th_doNotApply, th_none, th_childrenTree, th_ascendantsTree, th_partner, th_siblingsTree, th_auntUncleTree, th_collateralsDegree4);
 	typeOfHeirsSetType = set of typeOfHeirs;
 	
 const	
@@ -326,17 +340,28 @@ const
 		'Year birth', 'Month birth', 'Year birth float', 'Year death float',  'Number children', 'Birth order', 'age relative ego', 'age at death', 'age at union',
 		'age end union', 'cause end union',
 		'age mother at childbirth', 'age father at childbirth', 'status', 'cohort Dem. Reg.', 'Mother union number',
-		'heirs', 'share heirs', 'kintype heirs', 'decedents', 'share inheritance', 'kintype decedents');
+		'heirs', 'share heirs', 'kintype heirs', 'decedents', 'share inheritance', 'kintype decedents',
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+//		'id heirs', 'id decedents');
+		'id heirs', 'id decedents',
+		'year heirs', 'year decedents');
+// <<< Claude 2026-11-27 end
 
 	str_typeOfHeirs : array [typeOfHeirs] of string = (
 		// 'do not apply' means the relative has no simulated descendance
 		// or it does not make sense to search for heirs, because the relative is either very young or very old relative to ego
-		'do not apply', 'none', 'childrenTree', 'ascendants', 'partner', 'siblingsTree', 'auntUncleTree', 'grandAuntUncleTree'
+		'do not apply', 'none', 'childrenTree', 'ascendants', 'partner', 'siblingsTree', 'auntUncleTree', 'collateralsDegree4'
 	);
 	//str_egoHeir : array [typeEgoAsHeir] of string = ('do not apply', 'notHeir', 'indirectHeir', 'directHeir', 'onlyHeir');
 	
 	kNewReproductiveLife = true; {for calcCompleteFertilityWoman}
 	
+	{PPR_ADJUST_METHOD: the search by total fertility (until November 2026), the search by
+	 parity (the default), or both, compared and the better kept}
+	kPPRMethodByTotal = 0;
+	kPPRMethodByParity = 1;
+	kPPRMethodBoth = 2;
+
 	kLivingBirth_durationPregnancyInMonths = kNbLunarMonths - 3;
 	kStillBirth_durationPregnancyInMonths = kNbLunarMonths - 4;
 	kIntrauterineMort_NonSusceptPeriod_minInMonths = 1;
@@ -371,7 +396,16 @@ const
 	out_GEDCOM = 2;
 
 	inher_Spain = 0;
-	inher_Other = 1;
+	inher_Catalonia = 1;
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+	{Sweden: the code of inheritance of 1958 (Arvdabalken) as reformed in 1988, with the partner
+	 first and the deferred inheritance of the common children. Akan: the matrilineal custom of
+	 southern Ghana, one successor chosen in the decedent's mother's line; Akan shared: the same
+	 order, but every living member of the first category that has one takes an equal share}
+	inher_Sweden = 2;
+	inher_Akan = 3;
+	inher_AkanShared = 4;
+// <<< Claude 2026-11-27 end
 
 	{The algorithm used to find the mother of a reference child. KINFERT is the one the model
 	 uses and the one the published results rest on; the other four are the published
@@ -675,13 +709,8 @@ type
 	LifeEvents = (le_sexualLifeStarted, le_union, le_endUnion, le_death);
 	TabAgeEvents = array[LifeEvents] of tabSex;
 
-const
-	kInitNumberChildType = 50;
-	kAddNumberChildType = 10;
-	
 type
 	pInfoChildType = ^InfoChildType;
-    arrayOfInfoChild = array of pInfoChildType;
 
 	InfoChildType = record
 		livingAtBirth: boolean;
@@ -701,8 +730,6 @@ type
 		monthNewOvulation: longint; {after the pregnancy}
 		previous, next: pInfoChildType;
 		check: longint;
-		arrayChildren: arrayOfInfoChild;
-		posInArray: longint; {position in arrayChildren}
 	end;
 
 	LastChildrenType = record
@@ -712,6 +739,11 @@ type
 
 const
 	kNotDefined = -1;
+	{The id of a kin in the individual files: 0 (kNoKin) when that kin does not exist,
+	 for example no partner when there is no union; kNotDefined (-1) when the kin existed but
+	 was not simulated, for example the parents of a grandparent. An id above 0 is a simulated
+	 person, who has a row of the file only if his or her kin type is written.}
+	kNoKin = 0;
 	KUnionIncr = 3;
 	kMaxChildrenInListElement = 5;
 
@@ -814,11 +846,19 @@ type
 		share: double;
 		kinType: KinTypes;
 		isHeir: boolean;
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+		{the year the heir receives the share: the year of the death of the decedent, except for
+		 the Swedish deferred inheritance (efterarv), received at the death of the surviving partner}
+		yearReceipt: double;
+// <<< Claude 2026-11-27 end
 	end;
 	inheritanceInfo = record
 		decedent: pRelativeType;
 		share: double;
 		kinType: KinTypes;
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+		yearReceipt: double;	{as in heirInfo}
+// <<< Claude 2026-11-27 end
 	end;
 	arrayHeirInfo = array of heirInfo;
 		
@@ -857,8 +897,8 @@ type
 		 kinship tree in typeHeir, and the partner is one of those branches, so a relative whose
 		 heirs are the children cannot at the same time be recorded as leaving a surviving
 		 partner who inherits. The succession rules the second algorithm applies do give the
-		 partner a share alongside the descendants or the ascendants, depending on
-		 PARTNER_FIRST_HEIR and PARTNER_FULL_HEIR, so the two answers cannot be compared from
+		 partner a share with the descendants or the ascendants (until November 2026, with
+		 PARTNER_FIRST_HEIR and PARTNER_FULL_HEIR), so the two answers cannot be compared from
 		 typeHeir alone. This field records the partner test of the first algorithm for every
 		 relative it examines, whatever branch typeHeir ends up naming. It is read by checkHeirs
 		 and by nothing else, so it changes no simulated quantity.}
@@ -878,18 +918,6 @@ type
 		nInheritances_2: longint;
 		inheritances_2: array of inheritanceInfo;
 
-// obsolete
-{$IFDEF addOldUnionType}
-		ageUnion: array [1..kMaxNbUnion] of double;
-		ageEndUnion: array [1..kMaxNbUnion] of double;
-		partners: array [1..kMaxNbUnion] of pRelativeType;
-		endOfPartnership: array [1..kMaxNbUnion] of CausesEndUnionType;
-{$ENDIF}
-{$IFDEF OLDCHILDRENLIST}
-		nbChildren: ShortInt;
-		children: array [1..kMaxNbChildren] of pRelativeType; {only biological children} // destroy the array, not the struct pointed at
-{$ENDIF}
-		//useful: boolean; {whether that person is useful in the kinset: is alive or contribute a link to other living kin}
 	end;
 
 {Execution parameters}
@@ -898,10 +926,11 @@ type
 							meanTimeContraceptionAfterUnionHigh, propContraceptionAfterUnion, effContBeforeUnion,
 							freqSeparation, rel_risk_2Separation, freqSeparationFirstIteration, 
 							repartnering_men_par, repartnering_women_par, repartnering_wid_men_par, repartnering_wid_women_par,
-							amenorrhea_alpha, amenorrhea_beta, propWomenAtBirth);
+							amenorrhea_alpha, amenorrhea_beta, propWomenAtBirth,
+							amenorrhea_alpha_high);
 	paramDemReg_longint = (nWomenPar, nEgoPar);
 	runtimeParam_longint = (
-							nStepsUnion_mean, nStepsUnion_prop, nStepsUnion_Dev, nStepsAmeno, nStepsContrFert, nStepsSeparation, nStepsContrUseAfterUnion, gBootstrap_nRuns,
+							nStepsUnion_mean, nStepsUnion_prop, nStepsUnion_Dev, nStepsAmeno, nStepsContrFert, nStepsSeparation, nStepsContrUseAfterUnion,
 							cmd_firstCohort, cmd_lastCohort, cmd_stepCohort, cmd_numberWomen
 							);
 
@@ -966,9 +995,9 @@ type
 		motherAlgorithm: MotherAlgorithmName;
 		
 		{COMMAND FILE}
-		DUMP, DUMPALL, DUMPALLCOHORTS, CREATE_COHORT_FILE, ZIP_INDIVIDUAL, SAVE_LOG, TALKATIVE,
+		DUMPALL, DUMPALLCOHORTS, ZIP_INDIVIDUAL, SAVE_LOG, TALKATIVE,	{DUMP removed, the settings of a run are always written}
 		MULTITHREADING, MULTITHREADING_INIT, MULTITHREADING_INITMOTHERHOOD, MULTITHREADING_SIMKIN,
-		FORCE_NUM_THREADS, USE_ARRAY_CHILDREN,
+		FORCE_NUM_THREADS,
 		DETAILED_COHORT_DATA, WRITE_ADJUSTED_VALUES, WRITE_ONLY_CHANGES, WRITE_FOLDER,
 		FERTILITY, KINSHIP, SURVIVALPARENTS, FIXED_FERTILITY,
 		STABLE_POPULATION, PPR_TARGET, FORCE_PPR_TARGET, SEP_TARGET, FORCE_SEP_ITER,
@@ -980,23 +1009,23 @@ type
 		OUTPUT_INDIVIDUAL_KINSHIP_INFO,
 		OUTPUT_INDIVIDUAL_AGE_FLOAT,
 		NON_BIO_KIN, INHERITANCE, PARTNER_DECEDENT, ALL_EGO_PARTNERS_GENEALOGY,
-		PARTNER_FIRST_HEIR, PARTNER_FULL_HEIR,
+		FIND_HEIRS, FIND_DECEDENTS,	{ego's heirs and ego's decedents, the two parts of INHERITANCE}
 		OUTPUT_AGGREGATE_FERTILITY,
 		OUTPUT_AGGREGATE_KINSHIP,
-		OUTPUT_BOOTSTRAP_MULTIPLE_INDIV_FILES,
 		OUTPUT_EXCLUDE_ABORTION,
 		OUTPUT_FERT_SURVEY,
 		OUTPUT_SHORTFILENAME,
 		DEMOCARE_LARGE_FIELDS,
+		DEMOKIN_INPUT, SOCSIM_INPUT,	{write the input files of DemoKin and Socsim}
 		DEBUG: BooleanName;
 		NEW_INIT_MOTHERHOOD: BooleanName;
 		FIXED_FERTILITY_VALUE: LongintName;
 		MODEGO: LongintName;
 		OPTIMAL_TREES: LongintName;
+		{the search for the adjusted parity progression ratios: see kPPRMethodByTotal}
+		PPR_ADJUST_METHOD: LongintName;
 		DOCUMENTATION: StringName;
 
-		HEIRS_KINTYPES: KinListName;
-		DECEDENTS_KINTYPES: KinListName;
 		OUTPUT_KINTYPES: KinListName;
 		OUTPUT_KINTYPES_STD, OUTPUT_KINTYPES_DEMOCARE: KinListName;
 		OUTPUT_FIELDS: FieldListName;
@@ -1015,14 +1044,13 @@ type
 	pRunParamRec = ^RunParamRec;
 	RunParamRec = record
 		key: longint;
-		indBootstrap: longint;
 		indAgeUnion, indCelibacy: longint;
 		indStdCel: longint;
 		indFertAmeno, indFertControl, indFertSeparation, indFertContrUseAfterUnion: longint;
 		valAgeUnion, valCelibacy: double;
 		valStdCel: double;
 		valFertAmeno, valFertControl, valFertSeparation, valFertContrUseAfterUnion: double;
-		wKey, wKeyBootstrap: boolean;
+		wKey: boolean;
 		wKeyAgeUnion, wKeyCelibacy: boolean;
 		wKeyStdCel: boolean;
 		wKeyFertAmeno, wKeyFertControl, wKeyFertSeparation, wKeyFertContrUseAfterUnion: boolean;
@@ -1250,7 +1278,10 @@ type
 		procedure copyMeTo (var toObj: MotherAlgorithmName); overload;
 	end;
 
-	Inheritance_Country_Rules = inher_Spain..inher_Other;
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+//	Inheritance_Country_Rules = inher_Spain..inher_Catalonia;
+	Inheritance_Country_Rules = inher_Spain..inher_AkanShared;
+// <<< Claude 2026-11-27 end
 	CountryInheritanceName = class(GenericName)
 	public
 		value: Inheritance_Country_Rules;
@@ -1538,7 +1569,7 @@ Var
 	gConfigFileCollection: array of string;
 	gSimulationRunning: boolean = false;
 
-{$IFDEF LAZARUS_GUI}
+{in both programs: the run reads them (kinfertcli leaves gRunFromIDE false)}
 	gCfgFilename: string;
 	gRunFromIDE: boolean;
 	gDebugSession: boolean = false;	{session-level debug preference: FALSE at application
@@ -1550,7 +1581,6 @@ Var
 	gWorkingMessage: string;
 	gMac: boolean;
 	gBlanks: string = '';
-{$ENDIF}
 
 	procedure GenParamSetChangedValues;
 	{Gives every parameter of one list the range the table below states for its name, and
@@ -1716,17 +1746,7 @@ end;
 				sizeOf (heirs_2) +
 				sizeOf (nInheritances_2) +
 				sizeOf (inheritances_2) +
-{$IFDEF addOldUnionType}
-				sizeOf (ageUnion) +
-				sizeOf (ageEndUnion) +
-				sizeOf (partners) +
-				sizeOf (endOfPartnership) +
-{$ENDIF}
 				nUnions * sizeOf (UList^) +
-{$IFDEF OLDCHILDRENLIST}
-				sizeOf (nbChildren) +
-				sizeOf (children) +
-{$ENDIF}
 				childrenList.mySize +
 				sizeOf (inKinSet);
 	end;
@@ -1756,7 +1776,15 @@ end;
 
 	function GenericName.outOfRange (v: double): boolean;
 	begin
-		result := hasRange and ((v < minValue) or (v > maxValue));
+//		result := hasRange and ((v < minValue) or (v > maxValue));
+		{A value that is not a finite number is refused whatever the range, and with no range:
+		 the comparisons below are all false for NaN, so it used to pass).
+		 STD_DEV_AGE_UNION = -1 (kNotDefined) means that the standard deviation is computed by the
+		 program. It is the default, the program writes it in the settings file of a run, and the
+		 reader refused it, so that file could not be read back}
+		result := IsNan (v) or IsInfinite (v) or
+				(hasRange and ((v < minValue) or (v > maxValue))
+				 and not ((name = 'STD_DEV_AGE_UNION') and (v = kNotDefined)));
 	end;
 
 	constructor GenericName.Create (n: string; c: string; linkedListOfParams: GenericName = nil; check: boolean = false); overload;
@@ -1807,7 +1835,7 @@ procedure GenericName.copyMeTo (var toObj: GenericName);
 		toObj.name := name;
 		toObj.comment := comment;
 		toObj.changed := changed;
-		toObj.next := nil;
+		toObj.readInConfigFile := readInConfigFile;
 	end;
 	
 	constructor LongintName.Create (v: longint; n: string; c: string; linkedListOfParams: GenericName = nil);
@@ -1908,7 +1936,11 @@ procedure GenericName.copyMeTo (var toObj: GenericName);
 	begin
 		val ( s, value, result );
 		if (result = 0) then begin
-			if outOfRange (value) then begin
+			if IsNan (value) or IsInfinite (value) then begin
+				writeAndWaitConst (['===> ERROR: ', name, ' = ', s, ' is not a finite number']);
+				value := default;
+				result := 1;
+			end else if outOfRange (value) then begin
 				writeAndWaitConst (['===> ERROR: ', name, ' = ', value,
 						' lies outside the range this parameter accepts, ', minValue, ' to ', maxValue]);
 				value := default;
@@ -1988,7 +2020,11 @@ procedure GenericName.copyMeTo (var toObj: GenericName);
 	begin
 		val ( s, value, result );
 		if (result = 0) then begin
-			if outOfRange (value) then begin
+			if IsNan (value) or IsInfinite (value) then begin
+				writeAndWaitConst (['===> ERROR: ', name, ' = ', s, ' is not a finite number']);
+				value := default;
+				result := 1;
+			end else if outOfRange (value) then begin
 				writeAndWaitConst (['===> ERROR: ', name, ' = ', value,
 						' lies outside the range this parameter accepts, ', minValue, ' to ', maxValue]);
 				value := default;
@@ -2100,12 +2136,15 @@ procedure GenericName.copyMeTo (var toObj: GenericName);
 	var
 		lValue: longint;
 	begin
+		{A value outside the type is refused and the parameter is left as it was, as
+		 MotherAlgorithmName.readValue does; the cast used to come first.}
 		val ( s, lValue, result );
-		if (lValue < low(EduStatusKinds)) or (lValue > high(EduStatusKinds)) then
+		if (result = 0) and ((lValue < low(EduStatusKinds)) or (lValue > high(EduStatusKinds))) then
 			result := 1;
-		value := EduStatusKinds (lValue);
-		if (result = 0) then
+		if (result = 0) then begin
+			value := EduStatusKinds (lValue);
 			readInConfigFile := true;
+		end;
 	end;
 	
 	procedure EduStatusName.setChanged;
@@ -2207,12 +2246,15 @@ procedure GenericName.copyMeTo (var toObj: GenericName);
 	var
 		lValue: longint;
 	begin
+		{A value outside the type is refused and the parameter is left as it was, as
+		 MotherAlgorithmName.readValue does; the cast used to come first.}
 		val ( s, lValue, result );
-		if (lValue < low(Kinship_FileFormat)) or (lValue > high(Kinship_FileFormat)) then
+		if (result = 0) and ((lValue < low(Kinship_FileFormat)) or (lValue > high(Kinship_FileFormat))) then
 			result := 1;
-		value := Kinship_FileFormat (lValue);
-		if (result = 0) then
+		if (result = 0) then begin
+			value := Kinship_FileFormat (lValue);
 			readInConfigFile := true;
+		end;
 	end;
 	
 	procedure KinFileFmtName.setChanged;
@@ -2293,7 +2335,12 @@ procedure GenericName.copyMeTo (var toObj: GenericName);
 	begin
 		case default of
 			 inher_Spain: result := 'Spain';
-			 inher_Other: result := 'Other';
+			 inher_Catalonia: result := 'Catalonia';
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+			 inher_Sweden: result := 'Sweden';
+			 inher_Akan: result := 'Akan';
+			 inher_AkanShared: result := 'Akan shared';
+// <<< Claude 2026-11-27 end
 		end;
 	end;
 
@@ -2301,12 +2348,15 @@ procedure GenericName.copyMeTo (var toObj: GenericName);
 	var
 		lValue: longint;
 	begin
+		{A value outside the type is refused and the parameter is left as it was, as
+		 MotherAlgorithmName.readValue does; the cast used to come first.}
 		val ( s, lValue, result );
-		if (lValue < low(Inheritance_Country_Rules)) or (lValue > high(Inheritance_Country_Rules)) then
+		if (result = 0) and ((lValue < low(Inheritance_Country_Rules)) or (lValue > high(Inheritance_Country_Rules))) then
 			result := 1;
-		value := Inheritance_Country_Rules (lValue);
-		if (result = 0) then
+		if (result = 0) then begin
+			value := Inheritance_Country_Rules (lValue);
 			readInConfigFile := true;
+		end;
 	end;
 	
 	procedure CountryInheritanceName.setChanged;
@@ -2338,14 +2388,37 @@ procedure GenericName.copyMeTo (var toObj: GenericName);
 	end;
 
 	function parameterStateName.readValue (s: string; b: boolean): word;
-	 	begin
-		val ( s, param.value, result );
-		state.value := b;
-		if result = 0 then begin
-			// numerical value instead of boolean value, so set the latter to TRUE
-			state.value := TRUE;
+	{Reads, from a configuration file, the value of a parameter that is both a switch and a
+	 number, such as FIXED_DEFINITIVE_STERILITY. Three cases:
+	   - a number (FIXED_DEFINITIVE_STERILITY=45): the switch is turned on and the number is
+	     stored in param, which checks it against its allowed range;
+	   - TRUE, ON, FALSE or OFF: only the switch changes (b gives its new state), and the
+	     number already stored is kept;
+	   - anything else: an error message, and the configuration file is refused.
+	 The result is 0 when the value is accepted, and an error code otherwise.}
+	var
+		dummy: double;
+		code: word;
+	begin
+		val ( s, dummy, code );
+		if (code = 0) then begin
+			{the range is tested here so that the message names the key of the settings file,
+			 FIXED_AMENORRHEA}
+			if param.outOfRange (dummy) then begin
+				writeAndWaitConst (['===> ERROR: ', name, ' = ', s, ' lies outside the range this parameter accepts, ',
+						param.minValue, ' to ', param.maxValue]);
+				result := 1;
+			end else
+				result := param.readValue (s);
+			if (result = 0) then
+				state.value := TRUE;
+		end else if (s = 'TRUE') or (s = 'ON') or (s = 'FALSE') or (s = 'OFF') then begin
+			state.value := b;
+			result := 0;
+		end else begin
+			writeAndWaitConst (['===> ERROR: ', name, ' = ', s, ' is neither a number nor TRUE, FALSE, ON or OFF']);
+			result := 1;
 		end;
-		result := 0;
 		if (result = 0) then
 			readInConfigFile := true;
 	end;
@@ -2746,7 +2819,7 @@ procedure GenericName.copyMeTo (var toObj: GenericName);
 			lo, hi: double;
 		end;
 	const
-		kParameterRange: array [0..40] of TParameterRange = (
+		kParameterRange: array [0..44] of TParameterRange = (
 		(name: 'NSTEP_CONTRACEPTION';               lo: kMinNStepInterpolation;            hi: kMaxNStepInterpolation),
 		(name: 'NWOMEN';                            lo: kMinPopulationSize;                hi: kMaxPopulationSize),
 		(name: 'NEGO';                              lo: kMinPopulationSize;                hi: kMaxPopulationSize),
@@ -2770,8 +2843,9 @@ procedure GenericName.copyMeTo (var toObj: GenericName);
 		(name: 'REPARTNERING_MEN';                  lo: kMinRepartneringProp;              hi: kMaxRepartneringProp),
 		(name: 'REPARTNERING_WIDOWHOOD_WOMEN';      lo: kMinRepartneringProp;              hi: kMaxRepartneringProp),
 		(name: 'REPARTNERING_WIDOWHOOD_MEN';        lo: kMinRepartneringProp;              hi: kMaxRepartneringProp),
-		(name: 'AMENO_ALPHA';                       lo: kMinAmenorrheaParam;               hi: kMaxAmenorrheaParam),
-		(name: 'AMENO_BETA';                        lo: kMinAmenorrheaParam;               hi: kMaxAmenorrheaParam),
+		(name: 'AMENO_ALPHA';                       lo: kMinAmenorrheaAlpha;               hi: kMaxAmenorrheaAlpha),
+		(name: 'AMENO_ALPHA_HIGH';                  lo: kMinAmenorrheaAlpha;               hi: kMaxAmenorrheaAlpha),
+		(name: 'AMENO_BETA';                        lo: kMinAmenorrheaBeta;                hi: kMaxAmenorrheaBeta),
 		(name: 'NSTEP_AMENORRHEA';                  lo: kMinNStepInterpolation;            hi: kMaxNStepInterpolation),
 		(name: 'ZERO_FIXED_AMENORRHEA_';            lo: kMinFixedAmenorrheaMonths;         hi: kMaxFixedAmenorrheaMonths),
 		(name: 'EFF_CONTRACEP_BEFORE_UNION';        lo: kMinContraceptionProp;             hi: kMaxContraceptionProp),
@@ -2779,7 +2853,6 @@ procedure GenericName.copyMeTo (var toObj: GenericName);
 		(name: 'NSTEP_CONTRACEP_BEFORE_FIRST_CHILD'; lo: kMinNStepInterpolation;            hi: kMaxNStepInterpolation),
 		(name: 'PROP_CONTRACEP_AFTER_FIRST_UNION';  lo: kMinContraceptionProp;             hi: kMaxContraceptionProp),
 		(name: 'PROP_WOMEN_AT_BIRTH';               lo: kMinPropWomenAtBirth;              hi: kMaxPropWomenAtBirth),
-		(name: 'BOOTSTRAP_NRUNS';                   lo: kMinBootstrapRuns;                 hi: kMaxBootstrapRuns),
 		(name: 'FLOATING_POINT_PRECISION';          lo: kMinFloatingPointPrecision;        hi: kMaxFloatingPointPrecision),
 		(name: 'FLOATING_POINT_DIGITS';             lo: kMinFloatingPointDigits;           hi: kMaxFloatingPointDigits),
 		(name: 'FERT_SURVEY_MIN';                   lo: kMinFertSurveyAge;                 hi: kMaxFertSurveyAgeMin),
@@ -2787,10 +2860,14 @@ procedure GenericName.copyMeTo (var toObj: GenericName);
 		(name: 'OUTPUT_MAXNUMUNION';                lo: kMinOutputMaxNumUnion;             hi: kMaxOutputMaxNumUnion),
 		(name: 'OUTPUT_MAXNUMBIRTHS';               lo: kMinOutputMaxNumBirths;            hi: kMaxOutputMaxNumBirths),
 		(name: 'MAX_THREADS';                       lo: kMinThreadsUsed;                   hi: kMaxThreadsUsed),
-		(name: 'AGE_FIXED_DEFINITIVE_STERILITY_';   lo: kMinAgeFixedSterility;             hi: kMaxAgeFixedSterility)
+		(name: 'AGE_FIXED_DEFINITIVE_STERILITY_';   lo: kMinAgeFixedSterility;             hi: kMaxAgeFixedSterility),
+		(name: 'STEP_COHORT';                       lo: kMinStepCohort;                    hi: kMaxStepCohort),
+		(name: 'MODEGO';                            lo: kMinModEgo;                        hi: kMaxModEgo),
+		(name: 'NUMBER_WOMEN';                      lo: kMinPopulationSize;                hi: kMaxPopulationSize),
+		(name: 'FIXED_FERTILITY_VALUE';             lo: kMinFixedFertilityValue;           hi: kMaxFixedFertilityValue)
 		);
 	var
-		gParameterRangeFound: array [0..40] of boolean;
+		gParameterRangeFound: array [0..44] of boolean;
 
 	function applyParameterRanges (head: GenericName): longint;
 	var

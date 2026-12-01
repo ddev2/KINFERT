@@ -1,0 +1,15 @@
+! R2, several cohorts read from a cohort file (KF-063): interpolation between the cohorts of
+! the file, one regime per cohort. SEP_TARGET is off: with it, every cohort of the file runs its
+! separation search, which takes many minutes.
+FILENAME=R2
+DEM_REG_FILENAME=R2-cohorts.txt
+FIRST_COHORT=1968
+LAST_COHORT=1988
+STEP_COHORT=10
+FERTILITY=ON
+KINSHIP=ON
+EDUCATION=0
+SEP_TARGET=OFF
+MULTITHREADING=OFF
+INIT_RANDOM_NUMBERS=ON
+OPTIMAL_TREES=200

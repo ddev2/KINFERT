@@ -15,6 +15,17 @@
 *.example text eol=lf
 .gitignore    text eol=lf
 .gitattributes text eol=lf
+# >>> Claude 2026-11-30 start  the release scripts of buildreleases/
+*.command text eol=lf
+*.sh      text eol=lf
+*.cmd     text eol=crlf
+*.bat     text eol=crlf
+# <<< Claude 2026-11-30 end
+# >>> Claude 2026-12-01 start  the settings files, R scripts and Socsim files of model-comparison/
+*.TXT     text eol=lf
+*.R       text eol=lf
+*.sup     text eol=lf
+# <<< Claude 2026-12-01 end
 
 # Binary, never touched.
 *.png   binary

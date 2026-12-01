@@ -12,8 +12,9 @@
 
 	THE FIRST ALGORITHM names a branch of the tree. For each relative it goes down a fixed order
 	of preference and stops at the first branch that contains someone who was alive at the death:
-	descendants, then ascendants, then the partner, then the siblings and their descendants, then
-	the aunts and uncles with their children, then the grand-aunts and grand-uncles. The answer is
+	descendants, then ascendants, then the partner, then the siblings with their children, then
+	the aunts and uncles, then the collateral kin of degree four together (grand-nephews, first
+	cousins, grand-aunts and grand-uncles). The answer is
 	written to the relative's typeHeir field, one value of typeOfHeirs, which names the branch and
 	not the persons in it. lookForHeirs makes that pass. checkEgoIsHeir then takes each relative in
 	turn, decides whether ego is among the heirs of that branch, and computes ego's share; it
@@ -23,8 +24,9 @@
 	THE SECOND ALGORITHM lists the heirs themselves, each with the share it takes, and fills
 	heirs_2 and inheritances_2. Its routines carry the suffix _2, its entry point for one relative
 	is checkTreeForHeirs_2, and lookForHeirs_Spain walks the tree calling it. It applies the order
-	of preference as rules about degree and lineage rather than as a walk through named branches,
-	which is why the two can differ over collateral kin while agreeing about the rest.
+	of preference as rules about degree and lineage rather than as a walk through named branches.
+	Since November 2026 the branches of the first match the degrees of the second, and
+	the two agree on who inherits; they still compute some shares differently.
 
 	THE RULES OF SUCCESSION both algorithms are meant to apply, as stated by the author on 29 and
 	30 September 2026, following the Spanish civil code:
@@ -45,10 +47,29 @@
 	  Collateral kin of the nearest degree take equal shares. A half-sibling takes half of what a
 	  full sibling takes. At degree four the shares are equal, and that is deliberate.
 
-	  The partner's place is set by two parameters. PARTNER_FIRST_HEIR puts the partner before the
-	  other kin, and PARTNER_FULL_HEIR then decides whether the partner takes the whole estate or
-	  half of it. With PARTNER_FIRST_HEIR off, the partner receives only what the descendants and
-	  the ascendants leave.
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+	  SWEDEN AND AKAN (27 November 2026, values 2, 3 and 4 of COUNTRY_INHERITANCE_RULES): two rule
+	  sets chosen for their contrast with the Spanish one. Sweden puts the partner first and gives
+	  the common children a deferred inheritance at the partner's death; the Akan custom keeps the
+	  estate in the decedent's mother's line and gives nothing to the partner nor to a man's
+	  children. Their rules are set out before swedishHeirs_2 and akanHeirs_2. Only the second
+	  algorithm applies them, and they share none of its Spanish branches.
+
+// <<< Claude 2026-11-27 end
+	  The partner's place is set by COUNTRY_INHERITANCE_RULES (18 November 2026: the two parameters
+	  PARTNER_FIRST_HEIR and PARTNER_FULL_HEIR, which put the partner before the descendants, are
+	  gone). Spain: the partner comes after the descendants and the ascendants. Catalonia: after the
+	  descendants and before the ascendants.
+
+	  CATALONIA (Codi civil de Catalunya, book IV, articles 442-1 to 442-13), where it differs from
+	  Spain: the order is descendants, partner, ascendants, siblings and nephews, other collateral
+	  kin; a half-sibling takes the same share as a full sibling; and when the nephews of two or more
+	  dead siblings inherit together with a living sibling, the shares of their parents are put together
+	  and divided equally among all those nephews (442-10). The universal usufruct of the partner
+	  with the descendants is not modelled, like every usufruct, and neither is the legítima of
+	  the parents when the partner inherits. Only the second algorithm applies the Catalan
+	  rules. The first algorithm, a cross-check of the second run only with DEBUG, follows
+	  the Spanish rules and is not run for Catalonia.
 
 	WHAT A RELATIVE CARRIES. Each algorithm writes its own pair of lists in the relative record of
 	Declarations: heirs and inheritances for the first, heirs_2 and inheritances_2 for the second,
@@ -62,9 +83,19 @@
 	that relative. Kinship calls them only when INHERITANCE and DEBUG are both set, and writes
 	their answers to two columns of the individual kinship file. They decide nothing in a run.
 
-	WHAT IS NOT MODELLED. Whether a posthumous child inherits, what becomes of an estate that has
-	no heir, and usufruct, are open questions. COUNTRY_INHERITANCE_RULES does not yet select
-	anything: see lookForDecedents_Spain at the end of the unit.
+	WHAT BECOMES OF AN ESTATE WITH NO HEIR, AND WHAT IS NOT MODELLED (the author, 18 November 2026).
+	An estate for which no heir is found goes to the Crown: the relative gets typeHeir = th_none
+	and nobody in the tree receives anything from it. Since the tree is built to a fixed depth
+	around ego, and only the kin types of KIN_TO_SIMULATE are in it, no heir in the tree
+	does not always mean no heir in the population. Usufruct is not modelled: the shares are shares
+	of the property, which is bare property where a surviving partner would have the usufruct.
+	Descendants take by lineage down to the great-grandchildren: the share of a child who died
+	before the decedent is divided among that child's children, and so on one generation further
+	(exploreDescendantHeirsTree_2 with degree 3, and the three loops of lookForChildHeir). A child
+	conceived before the death and born alive after it is an heir, as in articles 29 and 30 of the
+	civil code (possible_heirFound). Every partner is taken to be married to the person
+	whose partner it is: a partner of a union that ended by the death inherits under both rule
+	sets, whether the couple married or not.
 }
 
 {
@@ -95,7 +126,10 @@ uses
 	{$ENDIF}
 	SysUtils, Declarations, Utilities;
 	
-	procedure checkInheritanceStatus();
+	function checkInheritanceStatus (): boolean;
+	function inheritanceKinNeeded (findHeirs, findDecedents: boolean): KinSetType;
+	function inheritanceFieldsNeeded (findHeirs, findDecedents: boolean): FieldSetType;
+	function partnerAncestorsNeeded (findDecedents: boolean): boolean;
 	procedure lookForHeirs (pEgo: pRelativeType);
 	procedure lookForInheritance (pEgo: pRelativeType);
 	procedure lookForHeirs_Spain (pEgo: pRelativeType);
@@ -145,42 +179,144 @@ implementation
 		end;
 	end;
 	
-	{Warns, once at the start of a run, that the simulation will not produce every kin type the
-	 inheritance rules need. The module can only find an heir among the relatives the run
-	 actually builds, so a kin type left out of KIN_TO_SIMULATE silently removes a whole class
-	 of possible heirs and moves the estate to the next branch. gMinKinSetforEgoInheritance is
-	 the set that has to be there.}
-	procedure checkInheritanceStatus();
-	var
-		aKin: KinTypes;
-		missingKin: string = '';
-		nMissing: longint = 0;
+	{What each option needs, in one place: the run (checkInheritanceStatus) and the Outputs window
+	 (TOutputForm.checkInheritanceKin) both read it. Ego is always simulated.}
+	function inheritanceKinNeeded (findHeirs, findDecedents: boolean): KinSetType;
 	begin
-		if g_GENPARAM.INHERITANCE.value then begin
-			// check whether we are going to simulate enough kin types in order to study inheritance
-			for aKin in gMinKinSetforEgoInheritance do
-				if not (aKin in gKinToSimulate) then begin
-					Inc (nMissing);
-					if (missingKin = '') then
-						missingKin := str_kinship[aKin]
-					else
-						missingKin := missingKin + ', ' + str_kinship[aKin];
-				end;
-			if (nMissing > 0) then
-				writeAndWait ('Warning: ' + intToStr (nMissing) + ' kin types needed for studying inheritance are not in the set of kin to simulate: ' + missingKin);
+		result := [];
+		if findHeirs then
+			result := result + gPossibleHeirs;
+		if findDecedents then
+			result := result + gMinKinSetforEgoInheritance;
+		result := result - [kt_ego];
+	end;
+
+	function inheritanceFieldsNeeded (findHeirs, findDecedents: boolean): FieldSetType;
+	begin
+		result := [];
+		if findHeirs then
+			{with the person numbers: without them nobody can tell which relative inherits, nor when}
+			result := result + [fn_heirs, fn_idHeirs, fn_shareHeirs, fn_kinHeirs];
+		if findDecedents then
+			result := result + [fn_decedents, fn_idDecedents, fn_shareInheritance, fn_kinDecedents];
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+		{the Swedish deferred inheritance is told from the share received at the death only by its
+		 year}
+		if (g_GENPARAM.countryInheritance.value = inher_Sweden) then begin
+			if findHeirs then
+				result := result + [fn_yearHeirs];
+			if findDecedents then
+				result := result + [fn_yearDecedents];
 		end;
+// <<< Claude 2026-11-27 end
+	end;
+
+	{Are the ancestors of ego's partner needed (PARTNER_DECEDENT)? Only to find ego's decedents, and
+	 only with the Spanish and the Catalan rules, under which ego inherits from the partner only when
+	 the partner leaves no descendant (Catalonia) or no descendant and no ascendant (Spain): without
+	 the partner's parents and grandparents in the tree, ego would be given estates that go to them.
+	 With the Swedish rules ego comes before the partner's parents, and with the Akan rules ego never
+	 inherits from the partner, so the partner's ancestors change nothing in ego's two lists. The
+	 run (checkInheritanceStatus), the settings file (readCmdFile) and the Outputs window
+	 (TOutputForm.myChangeHandler) all read it.}
+	function partnerAncestorsNeeded (findDecedents: boolean): boolean;
+	begin
+		result := findDecedents and
+				(g_GENPARAM.countryInheritance.value in [inher_Spain, inher_Catalonia]);
+	end;
+
+	function checkInheritanceStatus (): boolean;
+	var
+		ok: boolean;
+		missing: string;
+
+		function missingKin (needed: KinSetType): string;
+		var
+			aKin: KinTypes;
+		begin
+			result := '';
+			for aKin in needed - [kt_ego] do
+				if not (aKin in gKinToSimulate) then begin
+					if (result <> '') then result := result + ', ';
+					result := result + str_kinship [aKin];
+				end;
+		end;
+
+		function missingFields (needed: FieldSetType): string;
+		var
+			aField: FieldNamesTypes;
+		begin
+			result := '';
+			for aField in needed do
+				if not (aField in g_GENPARAM.OUTPUT_FIELDS.value) then begin
+					if (result <> '') then result := result + ', ';
+					result := result + str_FieldNames [aField];
+				end;
+		end;
+
+		procedure refuse (const what, which: string);
+		begin
+			memoWriteLn (['===> ERROR: ', what, which]);
+			ok := false;
+		end;
+
+	begin
+		ok := true;
+		with g_GENPARAM do
+			if KINSHIP.value and INHERITANCE.value then begin
+				if not (FIND_HEIRS.value or FIND_DECEDENTS.value) then
+					refuse ('INHERITANCE is on, but neither FIND_HEIRS nor FIND_DECEDENTS is', '');
+				if not OUTPUT_INDIVIDUAL_KINSHIP_INFO.value or (kinIndFmt.value <> out_EgoGenealogy) then
+					refuse ('the heirs and the decedents of ego are written in the individual kinship file, ego ',
+							'genealogy format: set OUTPUT_INDIVIDUAL_KINSHIP_INFO on and KINSHIP_INDIV_FORMAT to 0');
+				if FIND_HEIRS.value then begin
+					missing := missingKin (inheritanceKinNeeded (true, false));
+
+					if (missing <> '') then
+						refuse ('FIND_HEIRS needs these kin types, which the kin set does not include: ', missing);
+					missing := missingFields (inheritanceFieldsNeeded (true, false));
+
+					if (missing <> '') then
+						refuse ('FIND_HEIRS needs these fields of the individual kinship file, which are not selected: ', missing);
+				end else if ([fn_heirs, fn_idHeirs, fn_shareHeirs, fn_kinHeirs] * OUTPUT_FIELDS.value <> []) then
+					memoWriteLn (['===> NOTE: the fields of the heirs of ego stay empty, since FIND_HEIRS is off']);
+				if FIND_DECEDENTS.value then begin
+					missing := missingKin (inheritanceKinNeeded (false, true));
+
+					if (missing <> '') then
+						refuse ('FIND_DECEDENTS needs these kin types, which the kin set does not include: ', missing);
+					missing := missingFields (inheritanceFieldsNeeded (false, true));
+
+					if (missing <> '') then
+						refuse ('FIND_DECEDENTS needs these fields of the individual kinship file, which are not selected: ', missing);
+				end else if ([fn_decedents, fn_idDecedents, fn_shareInheritance, fn_kinDecedents] * OUTPUT_FIELDS.value <> []) then
+					memoWriteLn (['===> NOTE: the fields of the decedents of ego stay empty, since FIND_DECEDENTS is off']);
+				if partnerAncestorsNeeded (FIND_DECEDENTS.value) and not PARTNER_DECEDENT.value then
+					refuse ('with the Spanish and the Catalan rules, ego inherits from the partner only when the ',
+							'partner leaves no heir before ego, and the partner''s ancestors are among them: set PARTNER_DECEDENT on')
+				else if FIND_DECEDENTS.value and PARTNER_DECEDENT.value and not partnerAncestorsNeeded (true) then
+					memoWriteLn (['===> NOTE: PARTNER_DECEDENT is not needed with the Swedish and the Akan rules, ',
+							'under which the partner''s ancestors never come before ego: it only lengthens the run']);
+			end;
+		result := ok;
 	end;
 	
-	{The test every branch of both algorithms rests on: a person can inherit only if alive at
-	 the moment of the death. The relative must exist, must not be the dead person, and must
-	 have been born before and died after the year of the death. A person born in the same
-	 year as the death, or dying in it, is refused, which is the price of comparing years
-	 rather than months.}
+	{The test every branch of both algorithms rests on: a person can inherit only if alive, or
+	 conceived, at the moment of the death. The relative must exist, must not be the dead person,
+	 must have been conceived before the death and born alive, and must die after the death. The
+	 years are decimal years. A child born within kLivingBirth_durationPregnancyInMonths months
+	 after the death was conceived before it and is an heir (articles 29 and 30 of the civil code:
+	 the conceived child counts as born for what favours it, if born alive). Without the
+	 pregnancy, a posthumous child of the decedent would lose its share to the other heirs.}
 	function possible_heirFound (pDeadRelative, pPossibleHeir: pRelativeType): boolean;
+	const
+		kPregnancyInYears = kLivingBirth_durationPregnancyInMonths / kNbLunarMonths;
 	begin
 		if (pPossibleHeir = nil) or (pDeadRelative = pPossibleHeir) then
 			exit (false);
-		result := (pDeadRelative^.yearDeath > pPossibleHeir^.yearBirth) and (pDeadRelative^.yearDeath < pPossibleHeir^.yearDeath)
+		result := (pPossibleHeir^.yearBirth - kPregnancyInYears < pDeadRelative^.yearDeath) and
+				  (pPossibleHeir^.yearDeath > pPossibleHeir^.yearBirth) and
+				  (pDeadRelative^.yearDeath < pPossibleHeir^.yearDeath)
 	end;
 	
 	{Is there anyone alive among the descendants of pOtherRelative, down to downLevel
@@ -271,8 +407,8 @@ implementation
 	 great-grandparent, and then typeHeir becomes th_ascendantsTree. As with the descendants,
 	 how far up it may look depends on where the relative sits in the simulated tree: a
 	 great-grandparent of ego has no ascendant in the tree at all, a grandparent has one
-	 generation above it, a parent has two. The partner is excluded because a partner's own
-	 parents are not part of ego's tree.
+	 generation above it, a parent has two. The partner's parents are in the tree only when the
+	 partner is a possible decedent, and are found then.
 	 The nested routine tests one generation at a time, parents first, and the eight calls
 	 written out at the third level are the eight great-grandparents.}
 	function ascendantsHeirTree (pRelative: pRelativeType): boolean;
@@ -311,7 +447,9 @@ implementation
 	begin
 		result := false;
 
-		if (pRelative^.typeOfKin = kt_partner) then exit;
+		{the partner's parents and grandparents are in the tree when the partner is a possible decedent
+		 (PARTNER_DECEDENT, ALL_EGO_PARTNERS_GENEALOGY), and in Spain they come before the partner's
+		 own partner, ego; otherwise the partner has no parent in the tree and nobody is found}
 
 		if pRelative^.typeOfKin in [kt_greatGrandFather, kt_greatGrandMother] then
 			exit;
@@ -338,7 +476,20 @@ implementation
 	 partner still cannot inherit is a partner who died in the same month as the relative,
 	 which possible_heirFound refuses.}
 
+// ==> Claude level 7  KF-229 OPEN-MEDIUM
+//   KF-229: The two partner tests disagree in a few cases
+//   Test of 18 November 2026 (R2-cohorts.txt, cohorts 1968 to 1988, Spanish inheritance):
+//   chk_inh_partnerTestsDiffer failed 5 times among several million decedents (relatives 256015,
+//   298796 and 411631 are the first). Find which test is wrong in those cases: the age at the end of
+//   the last union against the age at death (test 1), or the cause of the end of the union (test 2).
+//   Test 2 belongs to the second algorithm, whose answer reaches the output files. Since KF-003 the
+//   comparison is made only in a run with DEBUG and the Spanish rules.
+//   19 November 2026, the same cohort file with the full kin set and 9,000 egos: 13 failures
+//   (relatives 767653, 1500205 and 1860204 are the first). Two of them also make inhHeirKinTypes
+//   fail (relatives 8239058 and 8699338, branch partner): the first algorithm gives the estate to
+//   the partner on test 1, the second gives it to another heir on test 2.
 	function partnerCanBeHeir_1 (pRelative: pRelativeType): boolean;
+// <== Claude end
 	{The first algorithm's test: the last union ended at the relative's own death, and the
 	 partner of that union was alive at that moment.}
 	var
@@ -381,12 +532,13 @@ implementation
 			pRelative^.typeHeir := th_partner;
 	end;
 	
-	{The siblings branch. True when a sibling of the relative, or a descendant of a sibling, was
-	 alive at the death, and then typeHeir becomes th_siblingsTree. The search runs over the
-	 children of the mother and then over the children of the father, so that half-siblings are
-	 not missed; most of the two lists are the same people, and the repetition is deliberate.
-	 How far down a dead sibling's own line it looks again depends on where the relative sits in
-	 the simulated tree.}
+	{The siblings branch. True when a sibling of the relative, or a child of a sibling, was alive
+	 at the death, and then typeHeir becomes th_siblingsTree. The search runs over the children of
+	 the mother and then over the children of the father, so that half-siblings are not missed;
+	 most of the two lists are the same people, and the repetition is deliberate. Representation
+	 in the collateral line stops at the nephews and nieces (article 925): a grand-nephew whose
+	 parent and grandparent are dead is a relative of degree four, and comes after the aunts and
+	 uncles (collateralsDegree4HeirTree).}
 	function siblingsHeirTree (pRelative: pRelativeType): boolean;
 	// siblings and descendance of siblings as heirs
 	// we go through father's and mother's children in order not to forget half-kin
@@ -416,13 +568,11 @@ implementation
 		end;
 		
 	var
-		downLevel: longint = 2;
+		downLevel: longint = 1;	{the siblings' children, never their grandchildren}
 	begin
 		result := false;
 		if (pRelative^.typeOfKin in [kt_greatGrandFather, kt_greatGrandMother]) then
 			exit;
-		if (pRelative^.typeOfKin in [kt_grandChild, kt_grandNieceNephew]) then
-			downLevel := 1;
 		if oneSiblingsHeirTree (pRelative, pRelative^.mother, downLevel) or oneSiblingsHeirTree (pRelative, pRelative^.father, downLevel) then
 		begin
 			result := true;
@@ -467,41 +617,69 @@ implementation
 		end;
 	end;
 	
-	{The aunts and uncles branch, with their children. The four calls are the four grandparents,
-	 that is the two sides of each parent. Relatives for whom this branch cannot apply, because
-	 the tree around them does not reach that far, leave at once.}
+	{The aunts and uncles branch: the only collateral relatives of degree three once the siblings
+	 and their children are out of the way. The four calls are the four grandparents, that is the
+	 two sides of each parent. downLevel is zero: a first cousin is of degree four and does not
+	 stand in the place of a dead aunt or uncle. Every relative is tried; one whose grandparents
+	 are not in the tree finds nobody. (Until November 2026 the cousins were part of this branch,
+	 and the children, grandchildren and grandparents of ego were not tried, so that the aunts and
+	 uncles of ego's child, who are ego's brothers and sisters, were never found.)}
 	function auntUncleHeirTree (pRelative: pRelativeType): boolean;
 	var
-		downLevel: longint = 1;
+		downLevel: longint = 0;
 	begin
 		result := false;
-		if (pRelative^.typeOfKin in [kt_greatGrandFather, kt_greatGrandMother, kt_grandFather, kt_grandMother, kt_child, kt_grandChild]) then
-			exit (false);
 		if oneAuntUncleTreeFound (pRelative, [woman, woman], th_auntUncleTree, downLevel) then exit (true);
 		if oneAuntUncleTreeFound (pRelative, [woman, man], th_auntUncleTree, downLevel) then exit (true);
 		if oneAuntUncleTreeFound (pRelative, [man, woman], th_auntUncleTree, downLevel) then exit (true);
 		if oneAuntUncleTreeFound (pRelative, [man, man], th_auntUncleTree, downLevel) then exit (true);
 	end;
 	
-	{The grand-aunts and grand-uncles branch, the last one tried. The eight calls are the eight
-	 great-grandparents. downLevel is zero, so only the grand-aunts and grand-uncles themselves
-	 are considered and not their descendants. Only ego, a sibling of ego and a cousin have
-	 great-grandparents in the simulated tree, which is why the rest leave at once.}
-	function grandAuntUncleHeirTree (pRelative: pRelativeType): boolean;
-	var
-		downLevel: longint = 0;
+	{The last branch: the collateral relatives of degree four, who inherit together and in equal
+	 parts (articles 954 and 955). They are the grand-nephews and grand-nieces (grandchildren of a
+	 sibling), the first cousins (children of an aunt or uncle) and the grand-aunts and grand-uncles
+	 (children of a great-grandparent). The branch is reached only when every sibling, nephew,
+	 niece, aunt and uncle is dead, so a living grandchild of a sibling, or a living child of a
+	 grandparent's child other than a parent, is of degree four. The eight great-grandparents are
+	 tried with downLevel zero: their children are the grand-aunts and grand-uncles, and also the
+	 relative's own grandparents, who are dead by then.}
+	function collateralsDegree4HeirTree (pRelative: pRelativeType): boolean;
+		function oneSiblingsGrandChildren (pParent: pRelativeType): boolean;
+		var
+			indSibling: longint;
+			pSibling: pRelativeType;
+		begin
+			result := false;
+			if pParent = nil then
+				exit;
+			for indSibling := 1 to getNumChildren (pParent) do begin
+				pSibling := getChildFromRelative (pParent, indSibling);
+				{downLevel 2 tests the children of the sibling too, all dead by then}
+				if (pSibling <> pRelative) and lookForChildHeir (pRelative, pSibling, 2) then
+					exit (true);
+			end;
+		end;
 	begin
+		result := true;
+		if oneSiblingsGrandChildren (pRelative^.mother) or oneSiblingsGrandChildren (pRelative^.father) then begin
+			pRelative^.typeHeir := th_collateralsDegree4;
+			exit;
+		end;
+		{the first cousins}
+		if oneAuntUncleTreeFound (pRelative, [woman, woman], th_collateralsDegree4, 1) then exit;
+		if oneAuntUncleTreeFound (pRelative, [woman, man], th_collateralsDegree4, 1) then exit;
+		if oneAuntUncleTreeFound (pRelative, [man, woman], th_collateralsDegree4, 1) then exit;
+		if oneAuntUncleTreeFound (pRelative, [man, man], th_collateralsDegree4, 1) then exit;
+		{the grand-aunts and grand-uncles}
+		if oneAuntUncleTreeFound (pRelative, [woman, woman, woman], th_collateralsDegree4, 0) then exit;
+		if oneAuntUncleTreeFound (pRelative, [woman, woman, man], th_collateralsDegree4, 0) then exit;
+		if oneAuntUncleTreeFound (pRelative, [woman, man, woman], th_collateralsDegree4, 0) then exit;
+		if oneAuntUncleTreeFound (pRelative, [woman, man, man], th_collateralsDegree4, 0) then exit;
+		if oneAuntUncleTreeFound (pRelative, [man, woman, woman], th_collateralsDegree4, 0) then exit;
+		if oneAuntUncleTreeFound (pRelative, [man, woman, man], th_collateralsDegree4, 0) then exit;
+		if oneAuntUncleTreeFound (pRelative, [man, man, woman], th_collateralsDegree4, 0) then exit;
+		if oneAuntUncleTreeFound (pRelative, [man, man, man], th_collateralsDegree4, 0) then exit;
 		result := false;
-		if not (pRelative^.typeOfKin in [kt_ego, kt_sibling, kt_cousin]) then
-			exit (false);
-		if oneAuntUncleTreeFound (pRelative, [woman, woman, woman], th_grandAuntUncleTree, downLevel) then exit (true);
-		if oneAuntUncleTreeFound (pRelative, [woman, woman, man], th_grandAuntUncleTree, downLevel)then exit (true);
-		if oneAuntUncleTreeFound (pRelative, [woman, man, woman], th_grandAuntUncleTree, downLevel)then exit (true);
-		if oneAuntUncleTreeFound (pRelative, [woman, man, man], th_grandAuntUncleTree, downLevel)then exit (true);
-		if oneAuntUncleTreeFound (pRelative, [man, woman, woman], th_grandAuntUncleTree, downLevel) then exit (true);
-		if oneAuntUncleTreeFound (pRelative, [man, woman, man], th_grandAuntUncleTree, downLevel) then exit (true);
-		if oneAuntUncleTreeFound (pRelative, [man, man, woman], th_grandAuntUncleTree, downLevel)then exit (true);
-		if oneAuntUncleTreeFound (pRelative, [man, man, man], th_grandAuntUncleTree, downLevel)then exit (true);
 	end;
 	
 	{No branch answered: the relative dies without an heir in the simulated tree. This is a
@@ -544,7 +722,7 @@ implementation
 						if not partnerHeir (pRelative) then
 							if not siblingsHeirTree (pRelative) then
 								if not auntUncleHeirTree (pRelative) then
-									if not grandAuntUncleHeirTree (pRelative) then
+									if not collateralsDegree4HeirTree (pRelative) then
 										noHeirs (pRelative);
 			end;
 			pRelative := pRelative^.nextRelative;
@@ -669,7 +847,8 @@ implementation
 			Inc (ind);
 		end;
 		// we should not get there
-		breakOnFailure;
+		if reportFailure (chk_inh_inheritanceRecordMissing, ['heir ', pHeir^.indNumber, ', decedent ', pDeadRelative^.indNumber]) then
+			breakOnFailure;
 	end;
 	
 	{Records how many people share this estate at this level and sets the share to one over that
@@ -687,7 +866,8 @@ implementation
 			Inc (ind);
 		end;
 		// we should not get there
-		breakOnFailure;
+		if reportFailure (chk_inh_inheritanceRecordMissing, ['heir ', pHeir^.indNumber, ', decedent ', pDeadRelative^.indNumber]) then
+			breakOnFailure;
 	end;
 	
 	{Applies updateSibling to every child of pParent that inherits, so that the whole group of
@@ -735,7 +915,8 @@ implementation
 			Inc (ind);
 		end;
 		// we should not get there
-		breakOnFailure;
+		if reportFailure (chk_inh_inheritanceRecordMissing, ['heir ', pHeir^.indNumber, ', decedent ', pDeadRelative^.indNumber]) then
+			breakOnFailure;
 	end;
 	
 	{Is this relative in the list of people the caller wants left out of a search?}
@@ -838,11 +1019,10 @@ implementation
 		result := false;
 		localDegree := degree;
 		if inheritanceAlreadyFound (pDeadRelative, pRelative) then begin
- 		breakOnFailure;
+			if reportFailure (chk_inh_inheritanceTwice, ['heir ', pRelative^.indNumber, ', decedent ', pDeadRelative^.indNumber]) then
+				breakOnFailure;
 		end;
 		if heirFound_add (pDeadRelative, pRelative, degree, nSiblings) then begin
-{			if gRunFromIDE then asm int 3 end;
-}
 			exit (true);
 		end else begin
 			Inc (localDegree);
@@ -934,7 +1114,9 @@ implementation
 			Inc (ind);
 		end;
 		// we should not get there
-		breakOnFailure;
+		result := 0;	{a share that cannot be found is 0 rather than undefined}
+		if reportFailure (chk_inh_inheritanceRecordMissing, ['heir ', pHeir^.indNumber, ', decedent ', pDeadRelative^.indNumber]) then
+			breakOnFailure;
 	end;
 	
 	{The part of an estate that reaches a descendant through the people above it in its line.
@@ -982,9 +1164,69 @@ implementation
 	begin
 		for ind1 := 1 to length (kinSet1) do
 			for ind2 := 1 to length (kinSet2) do
-				if kinSet1 [ind1 - 1] = kinSet2 [ind2 - 1] then
+				if (kinSet1 [ind1 - 1] <> nil) and (kinSet1 [ind1 - 1] = kinSet2 [ind2 - 1]) then
 					exit (kinSet1 [ind1 - 1]);
+
 		exit (nil);
+	end;
+	
+	{The collateral relatives of degree four of a dead relative, all recorded as its heirs, and
+	 their number returned in numOfPossibleHeirs, which is what the estate is divided by: they
+	 take equal parts, full or half kin alike. They are the grandchildren of its siblings, the
+	 children of its aunts and uncles, and the children of its great-grandparents other than its
+	 grandparents. checkEgoIsHeir calls it only when lookForHeirs named the branch of degree four,
+	 so every sibling, nephew, niece, aunt, uncle and grandparent is dead, and heirFound_add, which
+	 refuses the dead and anyone already recorded, can be applied to every candidate.}
+	procedure findHeirs_collateralsDegree4 (pDeadRelative: pRelativeType; var numOfPossibleHeirs: longint);
+	const
+		kDegree = 4;
+		kParentSides: array [1..2] of Sex = (man, woman);
+	var
+		nSiblings, indSibling, indChild, indGrandChild, ind1, ind2, ind3: longint;
+		SIBLINGS: arrayOfRelatives;
+		pChild, pGrandParent, pGreatGrandParent: pRelativeType;
+	begin
+		numOfPossibleHeirs := 0;
+		{the grand-nephews and grand-nieces}
+		nSiblings := 0;
+		setLength (SIBLINGS{%H-}, 0);
+		getSiblings (pDeadRelative^.mother, nSiblings, SIBLINGS, pDeadRelative);
+		getSiblings (pDeadRelative^.father, nSiblings, SIBLINGS, pDeadRelative);
+		for indSibling := 1 to nSiblings do
+			for indChild := 1 to getNumChildren (SIBLINGS [indSibling - 1]) do begin
+				pChild := getChildFromRelative (SIBLINGS [indSibling - 1], indChild);
+				for indGrandChild := 1 to getNumChildren (pChild) do
+					if heirFound_add (pDeadRelative, getChildFromRelative (pChild, indGrandChild), kDegree) then
+						Inc (numOfPossibleHeirs);
+			end;
+		setLength (SIBLINGS, 0);
+		{the first cousins: the children of the children of each grandparent, the parents excepted}
+		for ind1 := 1 to 2 do
+			for ind2 := 1 to 2 do begin
+				pGrandParent := getAscendant (pDeadRelative, [kParentSides [ind1], kParentSides [ind2]]);
+				if (pGrandParent = nil) then
+					continue;
+				for indChild := 1 to getNumChildren (pGrandParent) do begin
+					pChild := getChildFromRelative (pGrandParent, indChild);
+					if (pChild = pDeadRelative^.father) or (pChild = pDeadRelative^.mother) then
+						continue;
+					for indGrandChild := 1 to getNumChildren (pChild) do
+						if heirFound_add (pDeadRelative, getChildFromRelative (pChild, indGrandChild), kDegree) then
+							Inc (numOfPossibleHeirs);
+				end;
+			end;
+		{the grand-aunts and grand-uncles: the children of each great-grandparent, the grandparents
+		 excepted, who are dead by then anyway}
+		for ind1 := 1 to 2 do
+			for ind2 := 1 to 2 do
+				for ind3 := 1 to 2 do begin
+					pGreatGrandParent := getAscendant (pDeadRelative, [kParentSides [ind1], kParentSides [ind2], kParentSides [ind3]]);
+					if (pGreatGrandParent = nil) then
+						continue;
+					for indChild := 1 to getNumChildren (pGreatGrandParent) do
+						if heirFound_add (pDeadRelative, getChildFromRelative (pGreatGrandParent, indChild), kDegree) then
+							Inc (numOfPossibleHeirs);
+				end;
 	end;
 	
 	{ ==========================================================================
@@ -997,7 +1239,7 @@ implementation
 	
 	 Three tests at the top remove the estates ego cannot receive anything from: ego must have
 	 been alive at the death, the relative must not be ego's kin only by a union of someone else,
-	 and its kin type must be one the user asked for in DECEDENTS_KINTYPES.
+	 and its kin type must be one of gPossibleDecedents (DECEDENTS_KINTYPES until November 2026).
 	
 	 What follows is one block per kin type of the dead relative, each guarded by the branch that
 	 lookForHeirs recorded, so that a block runs only when the estate really did fall to the
@@ -1018,6 +1260,13 @@ implementation
 	 commonAncestor is what decides which side that is. Where instead the heirs collected are the
 	 dead person's own brothers and sisters, every one of them shares a parent with it by
 	 construction and no side has to be excluded.}
+	{The first algorithm, and so this procedure, is a cross-check of the second, run only with DEBUG
+	 and the Spanish rules. Every result the program writes comes from the second algorithm. Since
+	 November 2026 the first follows the same order among collateral kin: the siblings
+	 with the nephews and nieces who represent a dead sibling, then the aunts and uncles (degree
+	 three), then every relative of degree four together. The shares are still computed in its
+	 own way (equal parts among the lines of siblings, and among the living ascendants), and the
+	 referees compare who inherits, not how much.}
 	procedure checkEgoIsHeir (pEgo, pDeadRelative: pRelativeType);
 	var
 		numOfPossibleHeirs: longint = 0;
@@ -1047,7 +1296,7 @@ implementation
 		if byUnion (pEgo, pDeadRelative) then
 			// partners of other relatives
 			exit;
-		if not (pDeadRelative^.typeOfKin in g_GENPARAM.DECEDENTS_KINTYPES.value) then
+		if not (pDeadRelative^.typeOfKin in gPossibleDecedents) then
 			// ego can not be heir of the dead relative
 			exit;		
 
@@ -1056,13 +1305,16 @@ implementation
 			// if we arrive there, the couple had no children, but we have no information on partner's parents
 			// so we don't know whether ego is an heir, nor if she/he is the only heir
 			// we check anyway but do nothing
+			if (getLastPartner (pDeadRelative) = pEgo) and (getCauseEndLastUnion (pDeadRelative) = end_by_death) then begin
 			degree := 1;
 			if heirFound_add (pDeadRelative, pEgo, degree) then begin
 				//pDeadRelative^.egoAsHeir := eh_indirectHeir;
 			end else
 				// problem. We should not get here...
-		breakOnFailure;
+				if reportFailure (chk_inh_egoNotHeirOfPartner, ['ego ', pEgo^.indNumber, ', partner ', pDeadRelative^.indNumber]) then
+					breakOnFailure;
 			numOfPossibleHeirs := 1;
+			end;
 		end;
 		
 		// ego as heir of a CHILD
@@ -1134,7 +1386,8 @@ implementation
 				findHeir_descendancy (pDeadRelative, pDeadRelative, [], 3, degree, numOfPossibleHeirs);
 				if numOfPossibleHeirs >= 1 then begin
 					// problem. We should not get here...
-		breakOnFailure;
+		if reportFailure (chk_inh_branchOrderBroken, ['ego ', pEgo^.indNumber, ', dead relative ', pDeadRelative^.indNumber]) then
+			breakOnFailure;
 				end;
 				
 				nSiblings := 0;
@@ -1145,13 +1398,15 @@ implementation
 				getSiblings (pDeadRelative^.father, nSiblings, SIBLINGS, pDeadRelative);
 				degree := 2;
 				numOfPossibleHeirs := 0;
-				findHeir_siblings (pDeadRelative, nSiblings, SIBLINGS, 5, degree, numOfPossibleHeirs);
+				{the siblings (degree 2) and the children of a dead sibling (degree 3), not further}
+				findHeir_siblings (pDeadRelative, nSiblings, SIBLINGS, 3, degree, numOfPossibleHeirs);
  				setLength (SIBLINGS, 0);
 			end else begin
 				// at least one of the parents is alive, so ego cannot be heir
 				//pDeadRelative^.egoAsHeir := eh_doNotApply;
 				// problem. We should not get here...
-				breakOnFailure;
+		if reportFailure (chk_inh_branchOrderBroken, ['ego ', pEgo^.indNumber, ', dead relative ', pDeadRelative^.indNumber]) then
+			breakOnFailure;
 			end;
 		end;
 		
@@ -1162,14 +1417,16 @@ implementation
 			numOfPossibleHeirs := 0;
 			if heirFound_add (pDeadRelative, pDeadRelative^.father, 1) or heirFound_add (pDeadRelative, pDeadRelative^.mother, 1) then begin
 				// bad as either the father or the mother are alive...
-				breakOnFailure;
+		if reportFailure (chk_inh_branchOrderBroken, ['ego ', pEgo^.indNumber, ', dead relative ', pDeadRelative^.indNumber]) then
+			breakOnFailure;
 			end else begin
 				if 	heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [man, man]), 2) or
 					heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [man, woman]), 2) or
 					heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [woman, man]), 2) or
 					heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [woman, woman]), 2) then begin
 						// bad as at least one of the grand parents are alive...
-					 breakOnFailure;
+		if reportFailure (chk_inh_branchOrderBroken, ['ego ', pEgo^.indNumber, ', dead relative ', pDeadRelative^.indNumber]) then
+			breakOnFailure;
 				end else begin
 					// aunts and uncles
 					numOfPossibleHeirs := 0;
@@ -1204,55 +1461,17 @@ implementation
 								', kin type ', str_kinship [pDeadRelative^.typeOfKin],
 								', ego ', pEgo^.indNumber]) then
 							breakOnFailure;
-					findHeir_siblings (pDeadRelative, nSiblings, SIBLINGS, 6, degree, numOfPossibleHeirs);
+					{the living aunts and uncles (degree 3) in equal parts; their children do not represent them}
+					findHeir_siblings (pDeadRelative, nSiblings, SIBLINGS, 3, degree, numOfPossibleHeirs);
  					setLength (SIBLINGS, 0);
 				end;
 			end;
 		end;
 		
-		// GRAND NIECES and NEPHEWS
-		if (pDeadRelative^.typeOfKin = kt_grandNieceNephew) and (pDeadRelative^.typeHeir in [th_doNotApply, th_none, th_grandAuntUncleTree]) then begin
-			//pDeadRelative^.egoAsHeir := eh_indirectHeir;
+		// GRAND NIECES and NEPHEWS: ego is a grand-aunt or grand-uncle, a relative of degree four
+		if (pDeadRelative^.typeOfKin = kt_grandNieceNephew) and (pDeadRelative^.typeHeir in [th_doNotApply, th_none, th_collateralsDegree4]) then begin
 			degree := 4;
-			numOfPossibleHeirs := 0;
-			nSiblings := 0;
-			setLength (SIBLINGS, 0);
-			// children of all the great grand parents, including ego
-			{The same shape one generation higher. Ego is a grand-aunt or grand-uncle of the dead
-			 relative, so one of ego's parents is one of its great-grandparents, and the other side
-			 of ego's family may be no relation of it. Only the side with an ancestor in common
-			 contributes its children.}
-			foundCommonAncestor := false;
-			pAncestor := commonAncestor ([pEgo^.father], [	getAscendant (pDeadRelative, [man, man, man]),
-															getAscendant (pDeadRelative, [man, woman, man]),
-															getAscendant (pDeadRelative, [woman, man, man]),
-															getAscendant (pDeadRelative, [woman, woman, man])]);
-			if (pAncestor <> nil) then begin
-				foundCommonAncestor := true;
-				getSiblings (pAncestor, nSiblings, SIBLINGS);
-			end;
-			pAncestor := commonAncestor ([pEgo^.mother], [	getAscendant (pDeadRelative, [man, man, woman]),
-															getAscendant (pDeadRelative, [man, woman, woman]),
-															getAscendant (pDeadRelative, [woman, man, woman]),
-															getAscendant (pDeadRelative, [woman, woman, woman])]);
-			if (pAncestor <> nil) then begin
-				foundCommonAncestor := true;
-				getSiblings (pAncestor, nSiblings, SIBLINGS);
-			end;
-			if not foundCommonAncestor then
-				if reportFailure (chk_inh_noCommonAncestor,
-						['decedent ', pDeadRelative^.indNumber,
-						', kin type ', str_kinship [pDeadRelative^.typeOfKin],
-						', ego ', pEgo^.indNumber]) then
-					breakOnFailure;
-			findHeir_siblings (pDeadRelative, nSiblings, SIBLINGS, 7, degree, numOfPossibleHeirs);				
-				
-			numOfPossibleHeirs := 0; // we block the computation of inheritance share below and compute it here...
-			if isAnHeir (pDeadRelative, pEgo) then begin
-				degree := 1;
-				share := computeShareInheritance (pDeadRelative, pEgo, degree);
-				updateShareInheritance (pDeadRelative, pEgo, share);
-			end;
+			findHeirs_collateralsDegree4 (pDeadRelative, numOfPossibleHeirs);
 		end;
 		
 		// GRAND FATHER or GRAND MOTHER
@@ -1286,7 +1505,8 @@ implementation
 			getSiblings (pDeadRelative^.mother, nSiblings, SIBLINGS, pDeadRelative);
 			numOfPossibleHeirs := 0;
 			degree := 2;
-			findHeir_siblings (pDeadRelative, nSiblings, SIBLINGS, 5, degree, numOfPossibleHeirs);
+			{the siblings of the dead aunt or uncle, and the children of a dead one, ego among them}
+			findHeir_siblings (pDeadRelative, nSiblings, SIBLINGS, 3, degree, numOfPossibleHeirs);
 			setLength (SIBLINGS, 0);
 
 			// ego is direct heir if both her/his parents are dead. In that case ego will be a heir of pDeadRelative
@@ -1298,47 +1518,12 @@ implementation
 				updateShareInheritance (pDeadRelative, pEgo, share);
 			end;
 		end;
-		
-		// FIRST COUSINS
-		if (pDeadRelative^.typeOfKin = kt_cousin) and (pDeadRelative^.typeHeir in [th_doNotApply, th_none, th_auntUncleTree]) then begin
-			//pDeadRelative^.egoAsHeir := eh_indirectHeir;
-			
-			nSiblings := 0;
-			setLength (SIBLINGS, 0);
-			{Ego and the dead cousin share a grandparent. Which one, on which side, is what the two
-			 calls below settle: the first asks it of the grandfathers and the second of the
-			 grandmothers, and the children of the grandparent that answers are the heirs, that is
-			 the dead cousin's own parent's brothers and sisters together with ego's parent.}
-			pAncestor := commonAncestor ([pEgo^.father^.father, pEgo^.mother^.father],
-										[getAscendant (pDeadRelative, [man, man]), getAscendant (pDeadRelative, [woman, man])]);
-			if (pAncestor <> nil) then begin
-				if pAncestor = pEgo^.father^.father then
-					getSiblings (pEgo^.father^.father, nSiblings, SIBLINGS)
-				else
-					getSiblings (pEgo^.mother^.father, nSiblings, SIBLINGS);
-			end;
-			pAncestor := commonAncestor ([pEgo^.father^.mother, pEgo^.mother^.mother],
-										[getAscendant (pDeadRelative, [man, woman]), getAscendant (pDeadRelative, [woman, woman])]);
-			if (pAncestor <> nil) then begin
-				if pAncestor = pEgo^.father^.mother then
-					getSiblings (pEgo^.father^.mother, nSiblings, SIBLINGS)
-				else
-					getSiblings (pEgo^.mother^.mother, nSiblings, SIBLINGS);
-			end;
-
-			numOfPossibleHeirs := 0;
-			degree := 3;
-			findHeir_siblings (pDeadRelative, nSiblings, SIBLINGS, 7, degree, numOfPossibleHeirs);
-			setLength (SIBLINGS, 0);
-			// ego is direct heir if both her/his parents are dead. In that case ego will be a heir of pDeadRelative
-			// we will only need to look at pDeadRelative's heirs in order to compute ego's share of the inheritance
-			numOfPossibleHeirs := 0; // we block the computation of inheritance share below and compute it here...
-			if isAnHeir (pDeadRelative, pEgo) then begin
-				degree := 1;
-				share := computeShareInheritance (pDeadRelative, pEgo, degree);
-				updateShareInheritance (pDeadRelative, pEgo, share);
-			end;
- 		end;
+				
+		// FIRST COUSINS: ego is a first cousin, a relative of degree four
+		if (pDeadRelative^.typeOfKin = kt_cousin) and (pDeadRelative^.typeHeir in [th_doNotApply, th_none, th_collateralsDegree4]) then begin
+			degree := 4;
+			findHeirs_collateralsDegree4 (pDeadRelative, numOfPossibleHeirs);
+		end;
 		
 		// GREAT GRAND FATHER or GREAT GRAND MOTHER
 		if (pDeadRelative^.typeOfKin = kt_greatGrandFather) or (pDeadRelative^.typeOfKin = kt_greatGrandMother) then begin
@@ -1356,27 +1541,34 @@ implementation
 			end;
 		end;
 		
-		// grand aunts and uncles
-		if (pDeadRelative^.typeOfKin = kt_grandAuntUncle) and (pDeadRelative^.typeHeir in [th_doNotApply, th_none, th_siblingsTree]) then begin
-			//pDeadRelative^.egoAsHeir := eh_indirectHeir;
+		// GRAND AUNTS and UNCLES: ego is a grand-nephew or grand-niece, a relative of degree four,
+		// who does not represent a dead parent or grandparent
+		if (pDeadRelative^.typeOfKin = kt_grandAuntUncle) and (pDeadRelative^.typeHeir in [th_doNotApply, th_none, th_collateralsDegree4]) then begin
+			degree := 4;
+			findHeirs_collateralsDegree4 (pDeadRelative, numOfPossibleHeirs);
+		end;
 
-			nSiblings := 0;
-			setLength (SIBLINGS, 0);
-			{As in the aunts and uncles block, the heirs of the dead grand-aunt or grand-uncle are
-			 the children of its own parents, so every one of them is a blood sibling of it.}
-			getSiblings (pDeadRelative^.father, nSiblings, SIBLINGS, pDeadRelative);
-			getSiblings (pDeadRelative^.mother, nSiblings, SIBLINGS, pDeadRelative);
-
+		// GREAT GRAND CHILD: ego is a great-grandparent, an heir when the parents and the
+		// grandparents of the great-grandchild are all dead (there was no block for it before)
+		if (pDeadRelative^.typeOfKin = kt_greatGrandChild) and (pDeadRelative^.typeHeir in [th_doNotApply, th_none, th_ascendantsTree]) then begin
 			numOfPossibleHeirs := 0;
-			degree := 2;
-			findHeir_siblings (pDeadRelative, nSiblings, SIBLINGS, 5, degree, numOfPossibleHeirs);
-			setLength (SIBLINGS, 0);
-
-			numOfPossibleHeirs := 0; // we block the computation of inheritance share below and compute it here...
-			if isAnHeir (pDeadRelative, pEgo) then begin
+			degree := 1;
+			if not heirFound_add (pDeadRelative, pDeadRelative^.mother, degree) and not heirFound_add (pDeadRelative, pDeadRelative^.father, degree) then begin
 				degree := 2;
-				share := computeShareInheritance (pDeadRelative, pEgo, degree);
-				updateShareInheritance (pDeadRelative, pEgo, share);
+				if not heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [woman, woman]), degree) and
+				   not heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [woman, man]), degree) and
+				   not heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [man, woman]), degree) and
+				   not heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [man, man]), degree) then begin
+					degree := 3;
+					if heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [woman, woman, woman]), degree) then Inc (numOfPossibleHeirs);
+					if heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [woman, woman, man]), degree) then Inc (numOfPossibleHeirs);
+					if heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [woman, man, woman]), degree) then Inc (numOfPossibleHeirs);
+					if heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [woman, man, man]), degree) then Inc (numOfPossibleHeirs);
+					if heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [man, woman, woman]), degree) then Inc (numOfPossibleHeirs);
+					if heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [man, woman, man]), degree) then Inc (numOfPossibleHeirs);
+					if heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [man, man, woman]), degree) then Inc (numOfPossibleHeirs);
+					if heirFound_add (pDeadRelative, getAscendant (pDeadRelative, [man, man, man]), degree) then Inc (numOfPossibleHeirs);
+				end;
 			end;
 		end;
 
@@ -1573,6 +1765,9 @@ type
 				decedent := pDecedent;
 				share := aShare;
 				kinType := aKinType;
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+				yearReceipt := pDecedent^.yearDeath;
+// <<< Claude 2026-11-27 end
 			end;
 		end;
 	end;
@@ -1632,6 +1827,9 @@ type
 				heir := pHeir;
 				share := aShare;
 				kinType := aKinType;
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+				yearReceipt := pDecedent^.yearDeath;
+// <<< Claude 2026-11-27 end
 			end;
 		end;
 		checkRelDebug(pDecedent, pHeir);
@@ -1642,10 +1840,6 @@ type
 	var
 		pPartner: pRelativeType;
 	begin
-	{The partner branch. It asks partnerCanBeHeir_2 and, if the answer is yes, gives the partner
-		 the share the caller decided on. checkTreeForHeirs_2 calls it twice: once before the other
-		 branches when PARTNER_FIRST_HEIR is set, and once after the descendants and the ascendants
-		 with whatever is left.}
 		pPartner := getLastPartner (pDecedent);
 		result := partnerCanBeHeir_2 (pDecedent);
 		if not result then
@@ -1797,7 +1991,9 @@ type
 		fatherHeir, motherHeir: boolean;
 		currLineage: arrayOfSex;
  	begin
-		if (currDegree > degree) then
+		if (pAscendant = nil) then
+			exit;
+		if (pAscendant = nil) or (currDegree > degree) then	{an ascendant may be missing}
 			exit;
 		Inc (currDegree);
 		pFather := pAscendant^.father;
@@ -2073,7 +2269,11 @@ type
 			for indSib := 1 to nSibTrees do
 				if pSib = poolOfSiblings[indSib-1].pSibling then
 					exit; // already in the pool
-		fullSib := (pSib^.father = pDecedent^.father) and (pSib^.mother = pDecedent^.mother);
+		{two unknown fathers (nil and nil) made a full sibling;
+		 a parent is shared only when it is known}
+		fullSib := (pSib^.father <> nil) and (pSib^.father = pDecedent^.father) and
+				   (pSib^.mother <> nil) and (pSib^.mother = pDecedent^.mother);
+
 		if possible_heirFound (pDecedent, pSib) then begin
 			Inc (nSibTrees);
 			if length(poolOfSiblings) < nSibTrees then
@@ -2121,6 +2321,9 @@ type
 	 sibling's share between them while at least one sibling is still alive; once every sibling is
 	 dead the nieces and nephews stop representing their parents and take equal parts of the whole
 	 estate, which is why the two cases are computed differently.}
+	{Catalonia (442-10): a half-sibling takes the same share as a full sibling, and when the
+	 nephews of two or more dead siblings inherit together with a living sibling, the shares of those
+	 siblings are put together and divided equally among all their children.}
 	function allocateShareSiblingTreeHeirs_2 (
 										pDecedent: pRelativeType;
 										poolOfSiblings: arrayOfSiblings;
@@ -2130,10 +2333,14 @@ type
 	var
 		indHeir, indHeir2, nSiblings, nNiecesNephews: integer;
 		nPart, nShares, shareNieceNephew: double;
+		catalonia: boolean;
+		nStirpes: integer;
 	begin
 		result := false;
 		// first determine the number of living siblings and if any, the number of shares
 		// as well as the number of nieces and / or nephews who inherit their parent's share or an equal share if no sibling is living
+		catalonia := (g_GENPARAM.countryInheritance.value = inher_Catalonia);
+		nStirpes := 0;
 		nShares := 0;
 		nSiblings := 0;
 		nNiecesNephews := 0;
@@ -2142,8 +2349,11 @@ type
 				if poolOfSiblings[indHeir-1].isHeir then
 					Inc (nSiblings)
 				else
-					nNiecesNephews := nNiecesNephews + poolOfSiblings[indHeir-1].nNiecesNephews;
-				if poolOfSiblings[indHeir-1].full then
+					begin
+						nNiecesNephews := nNiecesNephews + poolOfSiblings[indHeir-1].nNiecesNephews;
+						Inc (nStirpes);
+					end;
+				if poolOfSiblings[indHeir-1].full or catalonia then
 					nShares := nShares + 1
 				else
 					nShares := nShares + 0.5;
@@ -2153,7 +2363,7 @@ type
 		if (nSiblings > 0) or (nNiecesNephews > 0) then begin
 			result := true;
 			for indHeir := 1 to nSibTrees do begin
-				if poolOfSiblings[indHeir-1].full then
+				if poolOfSiblings[indHeir-1].full or catalonia then
 					nPart := 1
 				else
 					nPart := 0.5;
@@ -2168,7 +2378,10 @@ type
 					if nSiblings > 0 then
 						// if at least one sibling is alive, nieces and nephews
 						// share their parent's inheritance
-						shareNieceNephew := (shareInheritance * nPart / nShares) / poolOfSiblings[indHeir-1].nNiecesNephews
+						if catalonia and (nStirpes >= 2) then
+							shareNieceNephew := (shareInheritance * nStirpes / nShares) / nNiecesNephews
+						else
+							shareNieceNephew := (shareInheritance * nPart / nShares) / poolOfSiblings[indHeir-1].nNiecesNephews
 					else
 						// if all the siblings are dead, the nieces and nephews receive the same share
 						shareNieceNephew := shareInheritance / nNiecesNephews;
@@ -2374,30 +2587,535 @@ type
 		end;
 	end;
 
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+	{ ==========================================================================
+	  SWEDEN: the code of inheritance (Ärvdabalken, 1958) as reformed in 1988
+	  ==========================================================================
+
+	 Three classes of heirs, the nearest excluding the others: the descendants, by line; the
+	 parents and their descendants, by line; the grandparents and their children, who are the
+	 aunts and uncles. Cousins never inherit. An estate with no heir in the three classes goes to
+	 the State inheritance fund (Allmänna arvsfonden), and nobody in the tree receives it.
+
+	 The partner comes first. Every partner counts as a spouse, as for the Spanish rules (the
+	 author, 27 November 2026: the law on how a union is recognised changes too fast to keep the
+	 difference between marriage and cohabitation). The partner takes the whole estate, except
+	 the share of each line of the decedent's descendants that does not descend from the partner
+	 too (särkullbarn, children of another union): those lines take their share at once. What the
+	 partner takes is received again, at the partner's death, by the decedent's heirs then alive
+	 (efterarv, chapter 3 of the code): the common descendants by line or, when none is alive,
+	 the parents and their descendants. This deferred inheritance is recorded in the decedent's
+	 list of heirs, with the kin type relative to the decedent, the share the partner took, and the
+	 year of the partner's death as the year it is received (yearReceipt). The shares received at
+	 the death sum to one; the deferred shares sum to what the partner took.
+
+	 Why the deferred share equals what the partner took. At a death the marital property is
+	 halved between the partners, so the partner holds his or her own half and the inherited part,
+	 1 - s of the decedent's estate when children of another union took s. The law gives the
+	 deferred heirs the fraction (1 - s)/(2 - s) of the partner's estate at the partner's death,
+	 which is 1 - s in units of the first estate when the property kept its value. What the
+	 partner's own heirs receive at the partner's death is then the partner's own estate, which
+	 is how the shares of the partner's estate are to be read when the partner is a decedent too.
+	 When nobody is alive at the partner's death to receive the deferred inheritance, nothing is
+	 recorded, and the inherited part stays in the partner's estate, as the law says.
+
+	 Readings of the code made here, which a jurist may want to check:
+	   - when no common descendant is alive at the partner's death, the descendants of the other
+	     lines (the children of another union and their descendants) receive the deferred share,
+	     and only when the decedent has no descendant alive do the parents and their descendants;
+	   - the grandparents and the aunts and uncles never receive a deferred share (chapter 3,
+	     article 2: the third class has no right of efterarv);
+	   - the partner's own will, gifts, the right of the partner to a minimum of four price base
+	     amounts, and a partner's later remarriage are not modelled.}
+
+	{Records a share, or adds it to the entry the same heir already has for the same estate and
+	 the same year. A full sibling of a Swedish decedent is reached through the father and through
+	 the mother, and takes something from each half: one entry, the two parts added. The year is
+	 the year of death of the decedent record, which swedishDeferred_2 moves to the partner's death
+	 while it runs.}
+	procedure addOrMergeHeir_2 (pDecedent, pHeir: pRelativeType; aKinType: KinTypes; aShare: double);
+	var
+		ind, ind2: integer;
+	begin
+		for ind := 1 to pDecedent^.nHeirs_2 do
+			if (pDecedent^.heirs_2 [ind-1].heir = pHeir) and
+					(pDecedent^.heirs_2 [ind-1].yearReceipt = pDecedent^.yearDeath) then begin
+				pDecedent^.heirs_2 [ind-1].share := pDecedent^.heirs_2 [ind-1].share + aShare;
+				for ind2 := 1 to pHeir^.nInheritances_2 do
+					if (pHeir^.inheritances_2 [ind2-1].decedent = pDecedent) and
+							(pHeir^.inheritances_2 [ind2-1].yearReceipt = pDecedent^.yearDeath) then begin
+						pHeir^.inheritances_2 [ind2-1].share := pHeir^.inheritances_2 [ind2-1].share + aShare;
+						break;
+					end;
+				exit;
+			end;
+		addHeir_2 (pDecedent, pHeir, aKinType, aShare);
+	end;
+
+	{Is anyone alive at the death, pNode itself or one of its descendants down to maxGen
+	 generations below the root of the line? gen is the generation of pNode, 0 for the root. The
+	 decedent is never an heir and is skipped among the children, which is how a parent's line
+	 leaves out the decedent and keeps the decedent's siblings.}
+	function sweLineHasHeir (pDecedent, pNode: pRelativeType; gen, maxGen: integer): boolean;
+	var
+		indChild: integer;
+		pChild: pRelativeType;
+	begin
+		result := false;
+		if (pNode = nil) then
+			exit;
+		if possible_heirFound (pDecedent, pNode) then
+			exit (true);
+		if (gen >= maxGen) then
+			exit;
+		for indChild := 1 to getNumChildren (pNode) do begin
+			pChild := getChildFromRelative (pNode, indChild);
+			if (pChild <> pDecedent) and sweLineHasHeir (pDecedent, pChild, gen + 1, maxGen) then
+				exit (true);
+		end;
+	end;
+
+	{Gives a share to one line: to pNode if alive, otherwise in equal parts to those of its
+	 children whose own line has an heir, and so on down. kinTypes names the kin type relative to
+	 the decedent at each generation of the line, and its length sets how far down it goes.}
+	procedure sweAllocateLine (pDecedent, pNode: pRelativeType; share: double; gen: integer; const kinTypes: array of KinTypes);
+	var
+		indChild, nLines: integer;
+		pChild: pRelativeType;
+	begin
+		if (pNode = nil) then
+			exit;
+		if possible_heirFound (pDecedent, pNode) then begin
+			addOrMergeHeir_2 (pDecedent, pNode, kinTypes [gen], share);
+			exit;
+		end;
+		if (gen >= high (kinTypes)) then
+			exit;
+		nLines := 0;
+		for indChild := 1 to getNumChildren (pNode) do begin
+			pChild := getChildFromRelative (pNode, indChild);
+			if (pChild <> pDecedent) and sweLineHasHeir (pDecedent, pChild, gen + 1, high (kinTypes)) then
+				Inc (nLines);
+		end;
+		if (nLines = 0) then
+			exit;
+		for indChild := 1 to getNumChildren (pNode) do begin
+			pChild := getChildFromRelative (pNode, indChild);
+			if (pChild <> pDecedent) and sweLineHasHeir (pDecedent, pChild, gen + 1, high (kinTypes)) then
+				sweAllocateLine (pDecedent, pChild, share / nLines, gen + 1, kinTypes);
+		end;
+	end;
+
+	type
+		{which lines of the decedent's descendants: all, those that descend from the partner too,
+		 those that do not (children of another union)}
+		SweLineFilter = (slf_all, slf_common, slf_notCommon);
+
+	const
+		kSweDescendants: array [0..3] of KinTypes = (kt_ego, kt_child, kt_grandChild, kt_greatGrandChild);
+		kSweFatherLine: array [0..3] of KinTypes = (kt_father, kt_sibling, kt_nieceNephew, kt_grandNieceNephew);
+		kSweMotherLine: array [0..3] of KinTypes = (kt_mother, kt_sibling, kt_nieceNephew, kt_grandNieceNephew);
+		kSweGrandFatherLine: array [0..1] of KinTypes = (kt_grandFather, kt_auntUncle);
+		kSweGrandMotherLine: array [0..1] of KinTypes = (kt_grandMother, kt_auntUncle);
+
+	{A child of the decedent is a child of the partner too when the partner is its other parent.
+	 The parents of a child are set from the union of its mother in which it was born
+	 (calcSiblings), so this holds whatever the sex of the decedent.}
+	function sweChildPassesFilter (pChild, pPartner: pRelativeType; filter: SweLineFilter): boolean;
+	var
+		common: boolean;
+	begin
+		common := (pPartner <> nil) and ((pChild^.father = pPartner) or (pChild^.mother = pPartner));
+		case filter of
+			slf_all: result := true;
+			slf_common: result := common;
+		else
+			result := not common;
+		end;
+	end;
+
+	{The number of lines of the decedent's descendants, among those the filter keeps, with an
+	 heir alive at the death.}
+	function sweCountDescendantLines (pDecedent, pPartner: pRelativeType; filter: SweLineFilter): integer;
+	var
+		indChild: integer;
+		pChild: pRelativeType;
+	begin
+		result := 0;
+		for indChild := 1 to getNumChildren (pDecedent) do begin
+			pChild := getChildFromRelative (pDecedent, indChild);
+			if sweChildPassesFilter (pChild, pPartner, filter) and
+					sweLineHasHeir (pDecedent, pChild, 1, high (kSweDescendants)) then
+				Inc (result);
+		end;
+	end;
+
+	{Gives shareOfLine to each line the filter keeps that has an heir alive at the death.}
+	procedure sweAllocateDescendantLines (pDecedent, pPartner: pRelativeType; filter: SweLineFilter; shareOfLine: double);
+	var
+		indChild: integer;
+		pChild: pRelativeType;
+	begin
+		for indChild := 1 to getNumChildren (pDecedent) do begin
+			pChild := getChildFromRelative (pDecedent, indChild);
+			if sweChildPassesFilter (pChild, pPartner, filter) and
+					sweLineHasHeir (pDecedent, pChild, 1, high (kSweDescendants)) then
+				sweAllocateLine (pDecedent, pChild, shareOfLine, 1, kSweDescendants);
+		end;
+	end;
+
+	{The second class (chapter 2, article 2): half to each parent. A dead parent's half goes to
+	 that parent's descendants by line, the decedent's full and half siblings through that parent,
+	 and their children and grandchildren. A half with no heir goes to the other parent's line.
+	 False when neither line has an heir.}
+	function sweSecondClass (pDecedent: pRelativeType; share: double): boolean;
+	var
+		fatherLine, motherLine: boolean;
+		nSides: integer;
+	begin
+		fatherLine := sweLineHasHeir (pDecedent, pDecedent^.father, 0, high (kSweFatherLine));
+		motherLine := sweLineHasHeir (pDecedent, pDecedent^.mother, 0, high (kSweMotherLine));
+		nSides := ord (fatherLine) + ord (motherLine);
+		result := (nSides > 0);
+		if not result then
+			exit;
+		if fatherLine then
+			sweAllocateLine (pDecedent, pDecedent^.father, share / nSides, 0, kSweFatherLine);
+		if motherLine then
+			sweAllocateLine (pDecedent, pDecedent^.mother, share / nSides, 0, kSweMotherLine);
+	end;
+
+	{The third class (chapter 2, article 3): half to the father's side and half to the mother's
+	 side, and within a side half to each grandparent. A dead grandparent's part goes to his or her
+	 children, the aunts and uncles, and no further: cousins do not inherit. A part with no heir
+	 goes to the other grandparent of the same side, and a side with no heir to the other side.
+	 False when nobody of the class is alive.}
+	function sweThirdClass (pDecedent: pRelativeType; share: double): boolean;
+	var
+		parents: array [Sex] of pRelativeType;
+		grandParents: array [Sex, Sex] of pRelativeType;	{[side, sex of the grandparent]}
+		hasHeir: array [Sex, Sex] of boolean;
+		nOnSide: array [Sex] of integer;
+		side, sexGP: Sex;
+		nSides: integer = 0;
+	begin
+		parents [man] := pDecedent^.father;
+		parents [woman] := pDecedent^.mother;
+		for side := man to woman do begin
+			nOnSide [side] := 0;
+			for sexGP := man to woman do begin
+				grandParents [side, sexGP] := nil;
+				if (parents [side] <> nil) then begin
+					if (sexGP = man) then
+						grandParents [side, sexGP] := parents [side]^.father
+					else
+						grandParents [side, sexGP] := parents [side]^.mother;
+				end;
+				hasHeir [side, sexGP] := sweLineHasHeir (pDecedent, grandParents [side, sexGP], 0, high (kSweGrandFatherLine));
+				if hasHeir [side, sexGP] then
+					Inc (nOnSide [side]);
+			end;
+			if (nOnSide [side] > 0) then
+				Inc (nSides);
+		end;
+		result := (nSides > 0);
+		if not result then
+			exit;
+		for side := man to woman do
+			for sexGP := man to woman do
+				if hasHeir [side, sexGP] then begin
+					if (sexGP = man) then
+						sweAllocateLine (pDecedent, grandParents [side, sexGP], share / nSides / nOnSide [side], 0, kSweGrandFatherLine)
+					else
+						sweAllocateLine (pDecedent, grandParents [side, sexGP], share / nSides / nOnSide [side], 0, kSweGrandMotherLine);
+				end;
+	end;
+
+	{The deferred inheritance (efterarv), received at the partner's death by those then entitled
+	 to the decedent's estate. The year of death of the decedent record is moved to the partner's
+	 death for the time of the search, so that possible_heirFound tests who is alive at that
+	 moment and addHeir_2 records that year as the year the share is received; it is put back
+	 before the procedure returns.}
+	procedure swedishDeferred_2 (pDecedent, pPartner: pRelativeType; amount: double);
+	var
+		yearDeathDecedent: double;
+		nLines: integer;
+	begin
+		yearDeathDecedent := pDecedent^.yearDeath;
+		if (pPartner^.yearDeath <= yearDeathDecedent) then
+			exit;
+		pDecedent^.yearDeath := pPartner^.yearDeath;
+		try
+			nLines := sweCountDescendantLines (pDecedent, pPartner, slf_common);
+			if (nLines > 0) then
+				sweAllocateDescendantLines (pDecedent, pPartner, slf_common, amount / nLines)
+			else begin
+				nLines := sweCountDescendantLines (pDecedent, pPartner, slf_all);
+				if (nLines > 0) then
+					sweAllocateDescendantLines (pDecedent, pPartner, slf_all, amount / nLines)
+				else
+					sweSecondClass (pDecedent, amount);
+			end;
+		finally
+			pDecedent^.yearDeath := yearDeathDecedent;
+		end;
+	end;
+
+	{The Swedish rules for one decedent.}
+	procedure swedishHeirs_2 (pDecedent: pRelativeType);
+	var
+		pPartner: pRelativeType;
+		nLines, nCommonLines: integer;
+		shareOther: double = 0;	{s, what the lines of children of another union take at the death}
+	begin
+		if partnerCanBeHeir_2 (pDecedent) then begin
+			pPartner := getLastPartner (pDecedent);
+			nLines := sweCountDescendantLines (pDecedent, pPartner, slf_all);
+			if (nLines > 0) then begin
+				nCommonLines := sweCountDescendantLines (pDecedent, pPartner, slf_common);
+				sweAllocateDescendantLines (pDecedent, pPartner, slf_notCommon, 1 / nLines);
+				shareOther := (nLines - nCommonLines) / nLines;
+			end;
+			if (shareOther < 1) then begin
+				addHeir_2 (pDecedent, pPartner, kt_partner, 1 - shareOther);
+				swedishDeferred_2 (pDecedent, pPartner, 1 - shareOther);
+			end;
+			exit;
+		end;
+		nLines := sweCountDescendantLines (pDecedent, nil, slf_all);
+		if (nLines > 0) then begin
+			sweAllocateDescendantLines (pDecedent, nil, slf_all, 1 / nLines);
+			exit;
+		end;
+		if sweSecondClass (pDecedent, 1) then
+			exit;
+		{no heir in the three classes: the State inheritance fund, outside the tree}
+		sweThirdClass (pDecedent, 1);
+	end;
+
+	{ ==========================================================================
+	  AKAN: the matrilineal custom of southern Ghana
+	  ==========================================================================
+
+	 A stylised common norm, after Rattray, Fortes and Sarbah (the details vary from one area to
+	 another). The estate stays in the decedent's matrilineage (abusua), the people descended
+	 from the decedent's mother's mother through women. The lineage chooses one successor, a man
+	 for a man and a woman for a woman (homogeneous devolution, in Goody's term); the other sex
+	 comes only when the lineage has nobody of the decedent's sex left. The partner is never an
+	 heir, whether the couple married or not, and neither are a man's own children, who belong to
+	 their mother's lineage.
+
+	 The order of the categories is in kAkanOrderOfMan and kAkanOrderOfWoman below. The first
+	 category with a member alive at the death takes the estate. With COUNTRY_INHERITANCE_RULES
+	 set to Akan, the eldest living member of that category is the successor and takes the whole
+	 estate; with Akan shared, every living member of the category takes an equal share, a
+	 version kept to compare with the shares of the other rule sets.
+
+	 Uterine kin are reached through the mothers: the decedent's uterine siblings are the other
+	 children of the decedent's mother, and the mother's uterine siblings are the other children
+	 of the mother's mother. Half-siblings through the father are not of the lineage. A relative
+	 the tree does not hold (the mother of a relative who is not ego's blood kin, for instance) has
+	 no lineage in the tree, and the estate then has no heir in the tree.
+
+	 Not modelled: the choice of the successor by the lineage elders, who may pass over the
+	 eldest; the duty of the successor to maintain the widow and the children; the property of
+	 the lineage itself, which is not divided at all; and the Intestate Succession Law of 1985
+	 (PNDCL 111), which gives shares to the partner and the children.}
+
+	type
+		AkanCategoryKind = (ak_children, ak_daughtersChildren, ak_uterineSiblings, ak_uterineSistersChildren,
+							ak_mother, ak_mothersUterineSiblings, ak_mothersSistersChildren);
+		AkanCategory = record
+			kind: AkanCategoryKind;
+			sexHeir: Sex;	{ignored for the mother}
+		end;
+
+	const
+		{a man: the men of his lineage, from the nearest; then its women; then his mother's
+		 brothers. His own children are never heirs}
+		kAkanOrderOfMan: array [1..9] of AkanCategory = (
+			(kind: ak_uterineSiblings; sexHeir: man),			{uterine brothers}
+			(kind: ak_uterineSistersChildren; sexHeir: man),	{sons of uterine sisters}
+			(kind: ak_mothersSistersChildren; sexHeir: man),	{sons of the mother's uterine sisters}
+			(kind: ak_uterineSiblings; sexHeir: woman),			{uterine sisters}
+			(kind: ak_uterineSistersChildren; sexHeir: woman),	{daughters of uterine sisters}
+			(kind: ak_mother; sexHeir: woman),					{the mother}
+			(kind: ak_mothersUterineSiblings; sexHeir: woman),	{the mother's uterine sisters}
+			(kind: ak_mothersSistersChildren; sexHeir: woman),	{daughters of the mother's uterine sisters}
+			(kind: ak_mothersUterineSiblings; sexHeir: man)		{the mother's uterine brothers}
+		);
+		{a woman: her daughters and the women of her lineage, from the nearest; then its men, her
+		 own sons first}
+		kAkanOrderOfWoman: array [1..13] of AkanCategory = (
+			(kind: ak_children; sexHeir: woman),				{daughters}
+			(kind: ak_daughtersChildren; sexHeir: woman),		{daughters' daughters}
+			(kind: ak_uterineSiblings; sexHeir: woman),			{uterine sisters}
+			(kind: ak_uterineSistersChildren; sexHeir: woman),	{daughters of uterine sisters}
+			(kind: ak_mother; sexHeir: woman),					{the mother}
+			(kind: ak_mothersUterineSiblings; sexHeir: woman),	{the mother's uterine sisters}
+			(kind: ak_mothersSistersChildren; sexHeir: woman),	{daughters of the mother's uterine sisters}
+			(kind: ak_children; sexHeir: man),					{sons}
+			(kind: ak_daughtersChildren; sexHeir: man),			{daughters' sons}
+			(kind: ak_uterineSiblings; sexHeir: man),			{uterine brothers}
+			(kind: ak_uterineSistersChildren; sexHeir: man),	{sons of uterine sisters}
+			(kind: ak_mothersSistersChildren; sexHeir: man),	{sons of the mother's uterine sisters}
+			(kind: ak_mothersUterineSiblings; sexHeir: man)		{the mother's uterine brothers}
+		);
+
+	{The Akan rules for one decedent. shared false: one successor, the eldest of the first
+	 category with a living member; shared true: that whole category, in equal shares.}
+	procedure akanHeirs_2 (pDecedent: pRelativeType; shared: boolean);
+	var
+		candidates: array of pRelativeType;
+		candidateKin: array of KinTypes;
+		nCandidates: integer;
+		pMother, pMothersMother: pRelativeType;
+		indCategory, indCand, indEldest: integer;
+
+		procedure addCandidate (pRelative: pRelativeType; aKinType: KinTypes);
+		begin
+			Inc (nCandidates);
+			if (length (candidates) < nCandidates) then begin
+				setLength (candidates, length (candidates) + incArrHeirsTree);
+				setLength (candidateKin, length (candidateKin) + incArrHeirsTree);
+			end;
+			candidates [nCandidates-1] := pRelative;
+			candidateKin [nCandidates-1] := aKinType;
+		end;
+
+		{the children of pParent of the given sex who are alive at the death, pSkip excepted}
+		procedure addLivingChildren (pParent: pRelativeType; sexHeir: Sex; pSkip: pRelativeType; aKinType: KinTypes);
+		var
+			indChild: integer;
+			pChild: pRelativeType;
+		begin
+			if (pParent = nil) then
+				exit;
+			for indChild := 1 to getNumChildren (pParent) do begin
+				pChild := getChildFromRelative (pParent, indChild);
+				if (pChild <> pSkip) and (pChild^.gender = sexHeir) and possible_heirFound (pDecedent, pChild) then
+					addCandidate (pChild, aKinType);
+			end;
+		end;
+
+		{the living children, of the given sex, of the daughters of pParent, alive or dead,
+		 pSkip excepted}
+		procedure addDaughtersChildren (pParent: pRelativeType; sexHeir: Sex; pSkip: pRelativeType; aKinType: KinTypes);
+		var
+			indChild: integer;
+			pDaughter: pRelativeType;
+		begin
+			if (pParent = nil) then
+				exit;
+			for indChild := 1 to getNumChildren (pParent) do begin
+				pDaughter := getChildFromRelative (pParent, indChild);
+				if (pDaughter <> pSkip) and (pDaughter^.gender = woman) then
+					addLivingChildren (pDaughter, sexHeir, nil, aKinType);
+			end;
+		end;
+
+	begin
+		candidates := nil;
+		candidateKin := nil;
+		pMother := pDecedent^.mother;
+		pMothersMother := nil;
+		if (pMother <> nil) then
+			pMothersMother := pMother^.mother;
+		for indCategory := 1 to 13 do begin
+			if (pDecedent^.gender = man) and (indCategory > high (kAkanOrderOfMan)) then
+				break;
+			nCandidates := 0;
+			if (pDecedent^.gender = man) then begin
+				case kAkanOrderOfMan [indCategory].kind of
+					ak_uterineSiblings:
+						addLivingChildren (pMother, kAkanOrderOfMan [indCategory].sexHeir, pDecedent, kt_sibling);
+					ak_uterineSistersChildren:
+						addDaughtersChildren (pMother, kAkanOrderOfMan [indCategory].sexHeir, pDecedent, kt_nieceNephew);
+					ak_mother:
+						if possible_heirFound (pDecedent, pMother) then
+							addCandidate (pMother, kt_mother);
+					ak_mothersUterineSiblings:
+						addLivingChildren (pMothersMother, kAkanOrderOfMan [indCategory].sexHeir, pMother, kt_auntUncle);
+					ak_mothersSistersChildren:
+						addDaughtersChildren (pMothersMother, kAkanOrderOfMan [indCategory].sexHeir, pMother, kt_cousin);
+				else
+					{a man's children and his daughters' children are not of his lineage}
+				end;
+			end else begin
+				case kAkanOrderOfWoman [indCategory].kind of
+					ak_children:
+						addLivingChildren (pDecedent, kAkanOrderOfWoman [indCategory].sexHeir, nil, kt_child);
+					ak_daughtersChildren:
+						addDaughtersChildren (pDecedent, kAkanOrderOfWoman [indCategory].sexHeir, nil, kt_grandChild);
+					ak_uterineSiblings:
+						addLivingChildren (pMother, kAkanOrderOfWoman [indCategory].sexHeir, pDecedent, kt_sibling);
+					ak_uterineSistersChildren:
+						addDaughtersChildren (pMother, kAkanOrderOfWoman [indCategory].sexHeir, pDecedent, kt_nieceNephew);
+					ak_mother:
+						if possible_heirFound (pDecedent, pMother) then
+							addCandidate (pMother, kt_mother);
+					ak_mothersUterineSiblings:
+						addLivingChildren (pMothersMother, kAkanOrderOfWoman [indCategory].sexHeir, pMother, kt_auntUncle);
+					ak_mothersSistersChildren:
+						addDaughtersChildren (pMothersMother, kAkanOrderOfWoman [indCategory].sexHeir, pMother, kt_cousin);
+				end;
+			end;
+			if (nCandidates > 0) then begin
+				if shared then begin
+					for indCand := 1 to nCandidates do
+						addHeir_2 (pDecedent, candidates [indCand-1], candidateKin [indCand-1], 1 / nCandidates);
+				end else begin
+					{the eldest; between two born in the same month, the first found}
+					indEldest := 1;
+					for indCand := 2 to nCandidates do
+						if (candidates [indCand-1]^.yearBirth < candidates [indEldest-1]^.yearBirth) then
+							indEldest := indCand;
+					addHeir_2 (pDecedent, candidates [indEldest-1], candidateKin [indEldest-1], 1);
+				end;
+				break;
+			end;
+		end;
+		setLength (candidates, 0);
+		setLength (candidateKin, 0);
+	end;
+// <<< Claude 2026-11-27 end
+
 	{THE SECOND ALGORITHM, for one relative: the whole order of preference, in order, until a
 	 branch takes the estate.
 
-	 The partner comes first when PARTNER_FIRST_HEIR is set, taking either the whole estate or
-	 half of it according to PARTNER_FULL_HEIR. Then the descendants, then the ascendants, then
-	 the partner again with whatever is left, then the siblings and their children, then the rest
-	 of the collateral kin. shareInheritance carries what is still unallocated from one branch to
-	 the next. The message at the foot reports a decedent that reached the end with heirs already
+	 Spain: the descendants, then the ascendants, then the partner, then the siblings and their
+	 children, then the rest of the collateral kin. Catalonia: the partner comes between the
+	 descendants and the ascendants, and the siblings branch shares differently (see
+	 allocateShareSiblingTreeHeirs_2). shareInheritance carries what is still unallocated from one
+	 branch to the next. The message at the foot reports a decedent that reached the end with heirs already
 	 recorded, which would mean a branch gave something away and did not say so.}
 	procedure checkTreeForHeirs_2 (pDecedent: pRelativeType; pMemData: pMemoryManagerHeirs);
 	var
 		degree, currDegree: integer;
 		shareInheritance: double = 1;
+		catalonia: boolean;
  	begin
-		// If partner comes first, check she/he is an heir (partial or full)
-		if g_GENPARAM.PARTNER_FIRST_HEIR.value then
-			if g_GENPARAM.PARTNER_FULL_HEIR.value then begin
-				if partnerIsHeir_2 (pDecedent, 1) then begin
-					shareInheritance := 0;
+		catalonia := (g_GENPARAM.countryInheritance.value = inher_Catalonia);
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+		{the Swedish and the Akan rules have their own order, and nothing of what follows applies}
+		case g_GENPARAM.countryInheritance.value of
+			inher_Sweden:
+				begin
+					swedishHeirs_2 (pDecedent);
 					exit;
 				end;
-			end else
-				if partnerIsHeir_2 (pDecedent, 0.5) then
-					shareInheritance := 0.5;
+			inher_Akan:
+				begin
+					akanHeirs_2 (pDecedent, false);
+					exit;
+				end;
+			inher_AkanShared:
+				begin
+					akanHeirs_2 (pDecedent, true);
+					exit;
+				end;
+		end;
+// <<< Claude 2026-11-27 end
 
 		// Descendance
 		degree := 3;
@@ -2405,13 +3123,17 @@ type
 		pMemData^.heirsTree.nHeirs := 0;
 		if DescendantHeirs_2 (pDecedent, degree, shareInheritance, [kt_child, kt_grandChild, kt_greatGrandChild], @(pMemData^.heirsTree)) then
 			exit;
+		if catalonia then
+			if partnerIsHeir_2 (pDecedent, shareInheritance) then
+				exit;
 		
 		// Ascendance
 		if AscendantHeirs_2 (pDecedent, shareInheritance, pMemData^.arrayAscendants) then
 			exit;
  
  		// Partner with what is left...
- 		if partnerIsHeir_2 (pDecedent, shareInheritance, g_GENPARAM.PARTNER_FIRST_HEIR.value) then
+		{Spain: the partner, after the ascendants}
+		if not catalonia and partnerIsHeir_2 (pDecedent, shareInheritance) then
 			exit;
 
  		// Sibling trees
@@ -2451,6 +3173,9 @@ type
 	 allocated again, which is what the memory manager record is for.}
 	procedure initInheritance(pMemData: pMemoryManagerHeirs);
 	begin
+		pMemData^.heirsTree.nChildren := 0;
+		pMemData^.heirsTree.nHeirs := 0;
+		pMemData^.poolOfColaterals.nColaterals := 0;
 		setLength(pMemData^.arrayAscendants, 8); // 8 is the maximum if all great granparents are alive when parents and grandparents are dead!
 		// in Spain the ascendants get all the inheritance if there is no descendant alive
 	end;
@@ -2488,7 +3213,8 @@ type
 	end;
 
 {THE SECOND ALGORITHM, entry point. Every relative of ego's tree, ego included, for which the
- user asked, gets its heirs and their shares. HEIRS_KINTYPES is what the user asked for.}
+ user asked, gets its heirs and their shares: ego with FIND_HEIRS, the kin types of gPossibleDecedents
+ with FIND_DECEDENTS (HEIRS_KINTYPES, which chose them until November 2026, is gone).}
  procedure lookForHeirs_Spain (pEgo: pRelativeType);
 	var
 		pDecedent: pRelativetype;
@@ -2499,7 +3225,10 @@ type
 		while (pDecedent <> nil) do begin
 			if gRunFromIDE then
 				breakPoint (pDecedent, [5658389]);
-			if (pDecedent^.typeOfKin = kt_ego) or (pDecedent^.typeOfKin in g_GENPARAM.HEIRS_KINTYPES.value) then
+			{ego for FIND_HEIRS, and every relative ego can inherit from for FIND_DECEDENTS: ego's
+			 share of an estate is recorded when the heirs of that relative are found}
+			if ((pDecedent^.typeOfKin = kt_ego) and g_GENPARAM.FIND_HEIRS.value) or
+					((pDecedent^.typeOfKin in gPossibleDecedents) and g_GENPARAM.FIND_DECEDENTS.value) then
 				checkTreeForHeirs_2 (pDecedent, @dataHeirs);
 			pDecedent := pDecedent^.nextRelative;
 		end;
@@ -2513,14 +3242,12 @@ type
 	 Kinship calls this procedure after lookForHeirs_Spain, as the counterpart that would list the
 	 decedents of each heir. The body is empty, and the decedents of the second algorithm are in
 	 fact produced by checkTreeForHeirs_2 alone, which records every fact on both sides as it
-	 goes.
-
-	 The parameter COUNTRY_INHERITANCE_RULES, whose values are inher_Spain and inher_Other, is
-	 created in Init, saved and read by ReadCmdFileUnit and bound to a combo box in LazOutput, and
-	 nothing anywhere reads its value. Both algorithms run on every run, so the choice offered to
-	 the user has no effect. Whether the parameter is meant to select between rule sets, in which
-	 case this is where the country branch belongs, or is a leftover to be removed with its combo
-	 box and its reader, is an open question for the author. See N25 and Q4 in the TODO.}
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+//	 goes. The rules it applies are chosen by COUNTRY_INHERITANCE_RULES inside checkTreeForHeirs_2:
+//	 Spain or Catalonia. (the closing brace of the old text is removed here)
+	 goes. The rules it applies are chosen by COUNTRY_INHERITANCE_RULES inside checkTreeForHeirs_2:
+	 Spain, Catalonia, Sweden or Akan.}
+// <<< Claude 2026-11-27 end
 	procedure lookForDecedents_Spain (pEgo: pRelativeType);
 	begin
 	end;
@@ -2545,29 +3272,37 @@ type
 	{The referee of the two answers to the second question, from whom does ego inherit. It
 	 compares the two lists of inheritances of one relative and returns 1 when they agree, 0 when
 	 they do not, and kNotDefined for a relative that is not ego, since the first algorithm fills
-	 that list for ego alone.
-
-	 The comparison is by position as well as by content, so two lists with the same decedents in
-	 a different order are reported as a disagreement. Comparing by identity, as checkHeirs does,
-	 would be the better test and is on the list.}
+	 that list for ego alone.}
 	function checkInheritances (pRelative: pRelativeType): integer;
+	{The two lists agree when they have the same length and every decedent of the
+	 first is somewhere in the second, whatever the order. A decedent appears once in each list,
+	 so the two tests together mean the same set.}
 	var
-		ind: integer;
+		ind, ind2: integer;
+		found: boolean;
 	begin
 		result := kNotDefined;
 		if pRelative^.typeOfKin <> kt_ego then exit;
+		{the first algorithm runs only with the Spanish rules}
+		if (g_GENPARAM.countryInheritance.value <> inher_Spain) then exit;
 		result := 1;
 		with pRelative^ do begin
 			if nInheritances <> nInheritances_2 then begin
 				result := 0;
 				exit;
 			end;
-			if nInheritances = nInheritances_2 then
-				for ind := 1 to nInheritances do
-					if inheritances[ind-1].pDeadRelative <> inheritances_2[ind-1].decedent then begin
-						result := 0;
-						exit;
+			for ind := 1 to nInheritances do begin
+				found := false;
+				for ind2 := 1 to nInheritances_2 do
+					if inheritances[ind-1].pDeadRelative = inheritances_2[ind2-1].decedent then begin
+						found := true;
+						break;
 					end;
+				if not found then begin
+					result := 0;
+					exit;
+				end;
+			end;
 		end;
 	end;
 
@@ -2586,11 +3321,11 @@ type
 			th_partner:
 				result := [kt_partner];
 			th_siblingsTree:
-				result := [kt_sibling, kt_nieceNephew, kt_grandNieceNephew];
+				result := [kt_sibling, kt_nieceNephew];
 			th_auntUncleTree:
-				result := [kt_auntUncle, kt_cousin];
-			th_grandAuntUncleTree:
-				result := [kt_grandAuntUncle];
+				result := [kt_auntUncle];
+			th_collateralsDegree4:
+				result := [kt_grandNieceNephew, kt_cousin, kt_grandAuntUncle];
 		else
 			{th_doNotApply and th_none name no heir at all}
 			result := [];
@@ -2633,21 +3368,17 @@ type
 	   whether both found heirs or both found none,
 	   whether the kin types of the heirs of the second lie in the branch named by the first,
 	   whether the heirs the first listed are among the heirs of the second.
-	 The branch named by the first algorithm is widened by the partner when the succession rules
-	 give the partner a share alongside the descendants or the ascendants, which is what
-	 PARTNER_FIRST_HEIR and PARTNER_FULL_HEIR decide. This is what the partnerCanInherit field
-	 of the relative record is for: the branch the first algorithm records names the partner
-	 only when no descendant and no ascendant inherits, so the question has to be asked
-	 separately.
+	 partnerCanInherit records the partner test of the first algorithm. Since November 2026 the
+	 partner never comes before the descendants or the ascendants, so the branch named by the first
+	 algorithm is not widened by the partner. The first algorithm follows the Spanish rules.
 
-	 A disagreement over collateral heirs is expected as long as the two algorithms describe
-	 them differently: the first names one branch, the sibling tree or the aunts and uncles or
-	 the grand-aunts and grand-uncles, whereas the second applies the rule of the degree, under
-	 which all collateral kin of the nearest degree inherit together. See the collateral item
-	 of the TODO.}
+	 Since November 2026 the two algorithms order the collateral kin the same way, so a
+	 disagreement over collateral heirs is no longer expected.}
 	function checkHeirs (pRelative: pRelativeType): integer;
 	var
 		expectedKin: KinSetType;
+		ind, ind2: longint;
+		totalShare: double;
 	begin
 		result := kNotDefined;
 		with pRelative^ do begin
@@ -2655,8 +3386,8 @@ type
 				{the first algorithm did not look for this relative's heirs, so there is nothing to
 				 compare}
 				exit;
-			if not ((typeOfKin = kt_ego) or (typeOfKin in g_GENPARAM.HEIRS_KINTYPES.value)) then
-				{the second algorithm looks at ego and at the kin types of HEIRS_KINTYPES, so a
+			if not ((typeOfKin = kt_ego) or (typeOfKin in gPossibleDecedents)) then
+				{the second algorithm looks at ego and at the kin types of gPossibleDecedents, so a
 				 relative outside that set has no answer from the second algorithm to compare with.
 				 The two algorithms do not cover the same relatives, and without this test the
 				 difference of coverage is reported as a disagreement.}
@@ -2664,13 +3395,6 @@ type
 			result := 1;
 
 			expectedKin := kinSetOfBranch (typeHeir);
-			if partnerCanInherit and g_GENPARAM.PARTNER_FIRST_HEIR.value then
-				if g_GENPARAM.PARTNER_FULL_HEIR.value then
-					{the partner takes the whole estate, so no other kin inherits}
-					expectedKin := [kt_partner]
-				else
-					{the partner takes a share alongside the branch named by the first algorithm}
-					expectedKin := expectedKin + [kt_partner];
 
 			if ((typeHeir = th_none) and (nHeirs_2 > 0))
 					or ((typeHeir <> th_none) and (nHeirs_2 = 0)) then begin
@@ -2695,6 +3419,39 @@ type
 				if reportFailure (chk_inh_heirNotConfirmed,
 						['relative ', indNumber, ', heirs of the first algorithm ', nHeirs,
 						', of the second ', nHeirs_2]) then
+					breakOnFailure;
+			end;
+
+			{the comparisons above are about who inherits; the shares of the second algorithm, the ones
+			 written in the file, are tested here: every heir present and named once, every share
+			 between 0 and 1, and the shares of an estate summing to 1}
+			totalShare := 0.0;
+			for ind := 0 to nHeirs_2 - 1 do begin
+				if (ind > high (heirs_2)) or (heirs_2 [ind].heir = nil) then begin
+					result := 0;
+					if reportFailure (chk_inh_heirShares, ['relative ', indNumber, ', heir ', ind + 1, ' of ', nHeirs_2, ' is missing']) then
+						breakOnFailure;
+					break;
+				end;
+				if not ((heirs_2 [ind].share > 0.0) and (heirs_2 [ind].share <= 1.0 + 1e-9)) then begin	{false for a NaN too}
+					result := 0;
+					if reportFailure (chk_inh_heirShares, ['relative ', indNumber, ', heir ', heirs_2 [ind].heir^.indNumber,
+							', share ', heirs_2 [ind].share]) then
+						breakOnFailure;
+				end;
+				for ind2 := 0 to ind - 1 do
+					if (heirs_2 [ind2].heir = heirs_2 [ind].heir) then begin
+						result := 0;
+						if reportFailure (chk_inh_heirShares, ['relative ', indNumber, ', heir ', heirs_2 [ind].heir^.indNumber,
+								' named twice']) then
+							breakOnFailure;
+					end;
+				totalShare := totalShare + heirs_2 [ind].share;
+			end;
+			if (nHeirs_2 > 0) and (abs (totalShare - 1.0) > 1e-6) then begin
+				result := 0;
+				if reportFailure (chk_inh_heirShares, ['relative ', indNumber, ', the shares of ', nHeirs_2,
+						' heirs sum to ', totalShare]) then
 					breakOnFailure;
 			end;
 		end;

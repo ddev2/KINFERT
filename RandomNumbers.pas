@@ -17,6 +17,18 @@ var
 	gDebugRN: boolean = false;
 	
 type
+	TRandomState = record
+		plix1, plix2, plix3: longint;
+		plr: array[1..97] of double;
+		pliy: longint;
+		plir: array[1..97] of longint;
+		plinext, plinextp: longint;
+		plma: array[1..55] of longint;
+		pliset: longint;
+		plgset: double;
+		pFirstRan: double;
+	end;
+
 	TRandomNumberGenerator = class
 	private
 		plix1, plix2, plix3: longint;
@@ -37,6 +49,7 @@ type
 		function ran3 (var idum: longint): double;
 		function gasdev (var idum: longint): double;
 		procedure addTableAlea (ran: double);
+		procedure seedRan3 (seed: longint);
 		
 	public
 		tableAlea: array of double;
@@ -48,6 +61,8 @@ type
 		procedure initWithSeed (seed: longint);
 		function alea0 (deterministic: boolean = false): double;
 		function alea (min, max: double; deterministic: boolean = false): double;
+		procedure getState (out s: TRandomState);
+		procedure setState (const s: TRandomState);
 	end;
 
 	var
@@ -55,6 +70,8 @@ type
 		gRandomGeneratorAlreadyExists: longint = 0;
 		gSeedBase: longint = 0;
 		gSeedCounter: longint = 0;
+	const
+		kMaxExplicitSeed = 161803397;	{the seeds initWithSeed accepts are 1 to this value (mseed - 1 of ran3)}
 		
 	procedure initRandomNumbers (dummy: longint = -1);
 	function nextThreadSeed: longint;
@@ -126,6 +143,22 @@ implementation
 			result := 0.5;
 	end;
 	
+	procedure TRandomNumberGenerator.getState (out s: TRandomState);
+	begin
+		s.plix1 := plix1; s.plix2 := plix2; s.plix3 := plix3;
+		s.plr := plr; s.pliy := pliy; s.plir := plir;
+		s.plinext := plinext; s.plinextp := plinextp; s.plma := plma;
+		s.pliset := pliset; s.plgset := plgset; s.pFirstRan := pFirstRan;
+	end;
+
+	procedure TRandomNumberGenerator.setState (const s: TRandomState);
+	begin
+		plix1 := s.plix1; plix2 := s.plix2; plix3 := s.plix3;
+		plr := s.plr; pliy := s.pliy; plir := s.plir;
+		plinext := s.plinext; plinextp := s.plinextp; plma := s.plma;
+		pliset := s.pliset; plgset := s.plgset; pFirstRan := s.pFirstRan;
+	end;
+
 	function TRandomNumberGenerator.alea (min, max: double; deterministic: boolean = false): double;
 	var
 		dummy: longint;
@@ -308,30 +341,63 @@ implementation
 		dummy := round(-10000.0 * self.ran3(dummy));
 	end;
 
+	procedure TRandomNumberGenerator.seedRan3 (seed: longint);
+	const
+		mseed = 161803398;	{as in ran3}
+	var
+		dummy: longint;
+	begin
+		dummy := -(1 + (abs (seed) mod (mseed - 1)));
+		self.ran3 (dummy);	{a negative argument starts the generator; the draw is discarded}
+	end;
+
 	procedure TRandomNumberGenerator.initRandomized();
 	{DO NOT call this from a worker thread. It uses the RTL random(), which reads and
 	 writes the global RandSeed with no lock, so two threads seeding at the same moment
 	 can be handed the SAME seed and then produce identical sequences. Threads must be
 	 given a seed computed on the main thread: see initWithSeed and nextThreadSeed.}
+	var
+		seed: longint;
 	begin
-		self.init (-random(DateTimeToMilliseconds(Now())));
+		{the same ten thousand states, so a run with a variable sequence could only be
+		 one of ten thousand runs}
+		seed := random(DateTimeToMilliseconds(Now()));
+		self.init (-seed);
+		self.seedRan3 (seed);
 	end;
 
 	procedure TRandomNumberGenerator.initWithSeed (seed: longint);
 	{seed is expected to be a distinct positive value per generator}
 	begin
+		{seedRan3 brings the seed into ran3's range
+		 by a modulo, so s and s + 161803397 gave the same sequence. The seeds accepted are now
+		 1 to kMaxExplicitSeed, the range in which each seed gives its own state; nextThreadSeed
+		 hands out seeds in that range only. A seed outside it is refused before the generator is
+		 touched.}
+		if (seed < 1) or (seed > kMaxExplicitSeed) then
+			raise ERangeError.Create ('initWithSeed: the seed ' + IntToStr (seed) +
+				' is outside the range accepted, 1 to ' + IntToStr (kMaxExplicitSeed));
 		self.init (-abs(seed));
+		self.seedRan3 (seed);
 	end;
 
 	function nextThreadSeed: longint;
 	{Hands out one distinct seed per call. Called on the MAIN thread only, before the
 	 worker threads are started, so the RTL random() is never used concurrently.}
 	begin
+		{The seeds are taken in 1 to kMaxExplicitSeed, the range in which
+		 initWithSeed gives each seed its own state. 7919 and kMaxExplicitSeed have no common
+		 divisor, so the counters 1 to kMaxExplicitSeed give every seed of the range once. The
+		 arithmetic is done in Int64. When the cycle is used up, the call is refused instead of
+		 starting it again, which would give the seeds of the first workers a second time.}
 		if (gSeedCounter = 0) then
-			gSeedBase := random (MaxInt - 1) + 1;
+			gSeedBase := random (kMaxExplicitSeed) + 1;
+		if (gSeedCounter < 0) or (gSeedCounter >= kMaxExplicitSeed) or
+		   (gSeedBase < 1) or (gSeedBase > kMaxExplicitSeed) then
+			raise ERangeError.Create ('nextThreadSeed: the cycle of worker seeds is used up or invalid');
 		Inc (gSeedCounter);
 		{a large odd stride keeps successive seeds far apart in the generator's state}
-		result := 1 + ( (gSeedBase + gSeedCounter * 7919) mod (MaxInt - 1) );
+		result := 1 + ( (Int64 (gSeedBase) + Int64 (gSeedCounter) * 7919) mod kMaxExplicitSeed );
 	end;
 
 	procedure initRandomNumbers (dummy: longint = -1);
@@ -356,7 +422,7 @@ implementation
 {		DoneCriticalSection(gRN_CriticalSection);
 		gCriticalSectionAlreadyExists := 0;
 }
-		gRandomGenerator.Destroy();
+		FreeAndNil (gRandomGenerator);
 		gRandomGeneratorAlreadyExists := 0;
 	end;
 	

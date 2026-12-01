@@ -1,7 +1,7 @@
 object OutputForm: TOutputForm
-  Left = 13
+  Left = 5
   Height = 728
-  Top = 153
+  Top = 148
   Width = 824
   BorderStyle = bsDialog
   Caption = 'Outputs'
@@ -261,11 +261,11 @@ object OutputForm: TOutputForm
   end
   object GeneralBox: TGroupBox
     Left = 544
-    Height = 352
+    Height = 272
     Top = 24
     Width = 264
     Caption = 'GENERAL'
-    ClientHeight = 325
+    ClientHeight = 245
     ClientWidth = 254
     ParentBackground = False
     ParentColor = False
@@ -521,55 +521,37 @@ object OutputForm: TOutputForm
       ClientHeight = 123
       ClientWidth = 227
       TabOrder = 7
-      object heirsSetBtn: TButton
-        Left = 8
-        Height = 25
-        Top = 0
-        Width = 200
-        Caption = 'Select possible heirs set'
-        TabOrder = 0
-        OnClick = heirsSetBtnClick
-      end
-      object decedentsSetBtn: TButton
-        Left = 8
-        Height = 25
-        Top = 72
-        Width = 200
-        Caption = 'Select possible decedents set'
-        TabOrder = 1
-        OnClick = decedentsSetBtnClick
-      end
-      object PARTNER_DECEDENT: TCheckBox
+      object FIND_HEIRS: TCheckBox
         Left = 8
         Height = 18
-        Top = 104
+        Top = 8
+        Width = 116
+        Caption = 'Find ego''s heirs'
+        TabOrder = 0
+      end
+      object FIND_DECEDENTS: TCheckBox
+        Left = 8
+        Height = 18
+        Top = 40
+        Width = 148
+        Caption = 'Find ego''s decedents'
+        TabOrder = 1
+      end
+      object PARTNER_DECEDENT: TCheckBox
+        Left = 24
+        Height = 18
+        Top = 64
         Width = 201
         Caption = 'Egos'' partner can be decedent'
         TabOrder = 2
-      end
-      object PARTNER_FIRST_HEIR: TCheckBox
-        Left = 8
-        Height = 18
-        Top = 32
-        Width = 119
-        Caption = 'Partner first heir'
-        TabOrder = 3
-      end
-      object PARTNER_FULL_HEIR: TCheckBox
-        Left = 8
-        Height = 18
-        Top = 48
-        Width = 114
-        Caption = 'Partner full heir'
-        TabOrder = 4
       end
     end
     object INHERITANCE: TCheckBox
       Left = 28
       Height = 18
       Top = 97
-      Width = 169
-      Caption = 'Find heirs and decedents'
+      Width = 90
+      Caption = 'Inheritance'
       TabOrder = 6
     end
     object COUNTRY_INHERITANCE_RULES: TComboBox
@@ -616,11 +598,11 @@ object OutputForm: TOutputForm
   end
   object MultithreadingBox: TGroupBox
     Left = 544
-    Height = 288
-    Top = 384
+    Height = 216
+    Top = 456
     Width = 264
     Caption = 'MULTITHREADING'
-    ClientHeight = 261
+    ClientHeight = 189
     ClientWidth = 254
     ParentBackground = False
     ParentColor = False
@@ -694,10 +676,36 @@ object OutputForm: TOutputForm
     object TALKATIVE: TCheckBox
       Left = 24
       Height = 18
-      Top = 192
+      Top = 168
       Width = 210
       Caption = 'More feedback in multithreading'
-      TabOrder = 5
+      TabOrder = 4
+    end
+  end
+  object OtherBox: TGroupBox
+    Left = 544
+    Height = 137
+    Top = 304
+    Width = 264
+    Caption = 'OTHER KINSHIP MODELS'
+    ClientHeight = 110
+    ClientWidth = 254
+    TabOrder = 6
+    object DEMOKIN_INPUT: TCheckBox
+      Left = 24
+      Height = 18
+      Top = 8
+      Width = 149
+      Caption = 'Input file for DemoKin'
+      TabOrder = 0
+    end
+    object SOCSIM_INPUT: TCheckBox
+      Left = 24
+      Height = 18
+      Top = 32
+      Width = 140
+      Caption = 'Input file for Socsim'
+      TabOrder = 1
     end
   end
 end

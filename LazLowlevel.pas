@@ -26,7 +26,6 @@ type
 		optimalTreesLab: TLabel;
 		MODEGO: TEdit;
 		modEgoLab: TLabel;
-		USE_ARRAY_CHILDREN: TCheckBox;
 		FORCE_PPR_TARGET: TCheckBox;
 		LowLevelFertilityGroup: TGroupBox;
 		LowLevelOthersGroup: TGroupBox;
@@ -88,7 +87,13 @@ begin
 	onChangeHandler := @myChangeHandler;
 end;
 
+// ==> Claude level 7  KF-128 OPEN-MEDIUM
+//   KF-128 (was G22): A typed value is replaced when the application is reactivated
+//   TLowLevelForm.FormActivate rebuilds the component list and calls showValues on every
+//   activation, writing the stored value back into every edit box. A number typed and not yet
+//   committed is silently replaced when the user switches away and back.
 procedure TLowLevelForm.FormActivate(Sender: TObject);
+// <== Claude end
 begin
 	if FirstTime then begin
 		FirstTime := False;
@@ -133,10 +138,9 @@ begin
 	myComponentHelper.CreateComponentChange(FindComponent ('AGE_FIXED_DEFINITIVE_STERILITY_'), g_GENPARAM.fixedParameters [fixedDefinitiveSterility].param, currentComponentChange, onChangeHandler, kIsDouble, kMinAgeFixedSterility, kMaxAgeFixedSterility);
 	myComponentHelper.CreateComponentChange(FindComponent ('FORCE_PPR_TARGET'), g_GENPARAM.FORCE_PPR_TARGET, currentComponentChange, onChangeHandler, kIsInteger);
 	myComponentHelper.CreateComponentChange(FindComponent ('FORCE_SEP_ITER'), g_GENPARAM.FORCE_SEP_ITER, currentComponentChange, onChangeHandler, kIsInteger);
-	myComponentHelper.CreateComponentChange(FindComponent ('USE_ARRAY_CHILDREN'), g_GENPARAM.USE_ARRAY_CHILDREN, currentComponentChange, onChangeHandler, kIsInteger);
-	myComponentHelper.CreateComponentChange(FindComponent ('MODEGO'), g_GENPARAM.MODEGO, currentComponentChange, onChangeHandler, kIsInteger);
+	myComponentHelper.CreateComponentChange(FindComponent ('MODEGO'), g_GENPARAM.MODEGO, currentComponentChange, onChangeHandler, kIsInteger, kMinModEgo, kMaxModEgo);
 	myComponentHelper.CreateComponentChange(FindComponent ('OPTIMAL_TREES'), g_GENPARAM.OPTIMAL_TREES, currentComponentChange, onChangeHandler, kIsInteger);
-	myComponentHelper.CreateComponentChange(FindComponent ('NUMBER_WOMEN'), g_GENPARAM.RUNTIME[cmd_numberWomen], currentComponentChange, onChangeHandler, kIsInteger);
+	myComponentHelper.CreateComponentChange(FindComponent ('NUMBER_WOMEN'), g_GENPARAM.RUNTIME[cmd_numberWomen], currentComponentChange, onChangeHandler, kIsInteger, kMinPopulationSize, kMaxPopulationSize);
 end;
 
 procedure TLowLevelForm.componentsInfoDestroy;

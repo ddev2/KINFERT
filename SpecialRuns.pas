@@ -13,11 +13,15 @@ uses
 
 	function run_all(	randomGenerator: TRandomNumberGenerator;
 						currCohort: longint;
-						bootstrap_ind: longint;
 					    loopPhase: loopTypes = k_onlyOne): boolean;
 
 	implementation
 
+// ==> Claude level 5  KF-082 CHECK-MEDIUM
+//   KF-082: Each of the seven sweeps
+//   The swept column differs between steps and the others do not; the steps are evenly spaced; the
+//   key file names every run.
+// <== Claude end
 	procedure FERTILITY_loops (randomGenerator: TRandomNumberGenerator;
       							pDemReg: pStructDemographicRegimeSettings;
 								var idWoman: longint);
@@ -35,14 +39,11 @@ uses
 // --- FIX 2026-08-26 [N1] end -----------------------------------------------------
 		meanTimeContr: double;
 		ind, idWomanTemp: longint;
-		arrayChildren: arrayOfInfoChild;
 		objOutputFert: TOutputFertility;
 		objUnionTable: TUnionTable;
 		varyingUnionOrFertility: boolean = FALSE;
 
 	begin
-		CreateArrayChildren (arrayChildren{%H-});
-
 		objOutputFert := TOutputFertility.Create();
 		objOutputFert.init();
 		objUnionTable := TUnionTable.Create();
@@ -231,7 +232,9 @@ uses
 // sweep accumulated its increments instead of stepping from the original value.
 // was:
 //										RP.valFertAmeno := pDemReg^.dp[amenorrhea_alpha].value + 2.4 * (RP.indFertAmeno-1) / (g_GENPARAM.RUNTIME[nStepsAmeno].value-1);
-										RP.valFertAmeno := pDemReg_mem^.dp[amenorrhea_alpha].value + 2.4 * (RP.indFertAmeno-1) / (g_GENPARAM.RUNTIME[nStepsAmeno].value-1);
+										RP.valFertAmeno := pDemReg_mem^.dp[amenorrhea_alpha].value +
+											(pDemReg_mem^.dp[amenorrhea_alpha_high].value - pDemReg_mem^.dp[amenorrhea_alpha].value) *
+											(RP.indFertAmeno-1) / (g_GENPARAM.RUNTIME[nStepsAmeno].value-1);
 // --- FIX 2026-08-26 [N1] end -----------------------------------------------------
 									end;
 									
@@ -257,11 +260,13 @@ uses
 									 this setting defines are emptied, so that what the graph window
 									 draws belongs to one setting and not to a mixture of them}
 									resetFertilityCountsThisSetting;
+									if varyingUnionOrFertility then
+										keepSchedulesOfThisSetting (pDemReg);
 
 									idWomanTemp := idWoman;
 									RunHeader (@RP, pDemReg);
 
-									calcFecGenNuptMas(randomGenerator, pDemReg, objOutputFert, objUnionTable, TRUE, idWoman, arrayChildren);
+									calcFecGenNuptMas(randomGenerator, pDemReg, objOutputFert, objUnionTable, TRUE, idWoman);
 
 									MessControlFec (pDemReg);
 									memoWriteLn(['Number of women simulated in that step: ', intToStr (idWoman-idWomanTemp)]);
@@ -281,23 +286,30 @@ uses
 		writeGeneralTables(objOutputFert);
 
 		if (varyingUnionOrFertility) then begin
+			saveCountsOfThisSetting;
 			DemographicRegimeSettings_copyState (pDemReg_mem, pDemReg);
 			DemographicRegimeSettings_initOne (randomGenerator, pDemReg, 0);
+			restoreCountsOfThisSetting;
 		end;
 
 		DemographicRegimeSettings_destroy (pDemReg_mem);
 		objOutputFert.Destroy();
 		objUnionTable.Destroy();
-		DestroyArrayChildren(arrayChildren);
 	end;
 	
+	var
+		{The women of the whole run are numbered from 1, across the cohorts, as they
+		 were already across the steps of a sweep: the individual fertility file is opened with
+		 woman 1, and its id column now names one woman only.}
+		gIdWomanOfRun: longint = 0;
+
 	function run_all(	randomGenerator: TRandomNumberGenerator;
 						currCohort: longint;
-						bootstrap_ind: longint;
 					    loopPhase: loopTypes = k_onlyOne): boolean;
 	var
 		ind: longint;
 		idWoman: longint;
+		idWomanAtStart: longint;
 		pDemReg: pStructDemographicRegimeSettings;
 		aYear: longint;
 		
@@ -318,25 +330,26 @@ uses
 			 anything recorded during initialisation was wiped before the run began and never
 			 reached verification.txt.}
 			resetVerification;
+			messageLimitReset;
+			gOutputFailed := false;	{no output file has failed yet in this run}
 			if not initParams(randomGenerator) then goto error;
 			resetFertilityCounts;
 		end;
 			
-		idWoman := 0;
-				
-		if (g_GENPARAM.RUNTIME[gBootstrap_nRuns].value > 1) then begin
-			screenFileWriteLn('==============================================================');
-			screenFileWriteLn('Bootstrapping: ' + IntToStr(RP.indBootstrap));
-			screenFileWriteLn('==============================================================');
-		end;
+		if ( (loopPhase = k_onlyOne) or (loopPhase = k_first) ) then
+			gIdWomanOfRun := 0;
+		idWoman := gIdWomanOfRun;
+		idWomanAtStart := idWoman;
+		gLastCohortOfRun := (loopPhase = k_onlyOne) or (loopPhase = k_last);
 
 		if ( g_GENPARAM.KINSHIP.value ) then begin
 			setKinshipToSimulate (g_GENPARAM.OUTPUT_KINTYPES.value, true);
-			checkInheritanceStatus ();
+			{a run that looks for heirs or decedents without the kin or the fields they need is refused}
+			if not checkInheritanceStatus () then goto error;
 		end;
 
 		if ( g_GENPARAM.FERTILITY.value or g_GENPARAM.KINSHIP.value ) then
-			if not outputFileNameHeader (bootstrap_ind, pDemReg, ((loopPhase = k_onlyOne) or (loopPhase = k_first))) then
+			if not outputFileNameHeader (pDemReg, ((loopPhase = k_onlyOne) or (loopPhase = k_first))) then
             	goto error;
 
 		if ( g_GENPARAM.FERTILITY.value ) then begin
@@ -352,6 +365,7 @@ uses
 				end;
 			end;		
 			FERTILITY_loops (randomGenerator, pDemReg, idWoman);
+			gIdWomanOfRun := idWoman;
 		end;
 
 		if ( g_GENPARAM.KINSHIP.value ) then begin
@@ -367,14 +381,21 @@ uses
 				bWriteLn (gDebugFertFile, [aYear, tab, gAllBirths [aYear]]);
 		//gDebugFertFile.myFlush;
 	end;
-			simulateKinship (randomGenerator, currCohort, bootstrap_ind, loopPhase);
+			{a cohort whose kinship part failed stops the run, which is then reported as stopped}
+			if not simulateKinship (randomGenerator, currCohort, loopPhase) then begin
+				memoWriteLn (['===> ERROR: the kinship part of cohort ', currCohort, ' did not run to its end']);
+				goto error;
+			end;
 		end;
 		
-		if (bootstrap_ind > 1) then
-			memoWriteLn(['Total number of women simulated: ', idWoman]);
+		if (loopPhase = k_second) or (loopPhase = k_last) then
+			memoWriteLn(['Total number of women simulated: ', idWoman - idWomanAtStart]);
 
 		if ( g_GENPARAM.KINSHIP.value ) and ((loopPhase = k_onlyOne) or (loopPhase = k_last)) then
+		begin
 			disposeMotherhood;
+			memoryReport ('after the run, the pool of women and its indices released');
+		end;
 
 		if ((loopPhase = k_onlyOne) or (loopPhase = k_last)) then begin
 			reportFecundabilityCheck;
@@ -382,9 +403,16 @@ uses
 			verificationReport;
 		end;
 
+		if gOutputFailed then begin
+			memoWriteLn (['===> ERROR: an output file of the run could not be written in full; see the messages above']);
+			goto error;
+		end;
 		result := true;
 		
       error:
+		{the messages written too often, at the end of the run or where it stopped}
+		if (not result) or (loopPhase = k_onlyOne) or (loopPhase = k_last) then
+			messageLimitReport;
 
 {$IFDEF VerboseProfiler} timeProfile_end_proc('run_all'); {$ENDIF}
 

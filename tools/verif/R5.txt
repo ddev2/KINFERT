@@ -1,0 +1,17 @@
+! R5, the DemoCare file (KF-063): DemoCare format and education. Inheritance, which R5 also ran
+! until November 2026, needs the ego genealogy format and is in R6 and R7 (KF-235).
+FILENAME=R5
+FIRST_COHORT=2000
+LAST_COHORT=2000
+NWOMEN=10000
+NEGO=5000
+FERTILITY=ON
+KINSHIP=ON
+EDUCATION=1
+OUTPUT_KINTYPES=ego,partner,child,grand child,father,mother,sibling
+OUTPUT_INDIVIDUAL_KINSHIP_INFO=ON
+KINSHIP_INDIV_FORMAT=1
+ZIP_INDIVIDUAL=OFF
+MULTITHREADING=OFF
+INIT_RANDOM_NUMBERS=ON
+OPTIMAL_TREES=200

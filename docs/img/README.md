@@ -98,3 +98,14 @@ In the order in which the manual uses them. Tick a line when the file is in this
 Four slots of chapter 14 deliberately reuse a capture listed earlier rather than asking
 for a new one, which is why the numbering of the `kinship-` files has gaps at 05, 12, 14
 and 15.
+
+<!-- >>> Claude 2026-12-01 start  figures of chapter 15 -->
+## Figures that are not screenshots
+
+The ten plots of chapter 15 (comparison with DemoKin and Socsim) are in this folder already:
+`kds-<year>-kin-living.png` and `kds-<year>-kin-everborn.png`, for the runs KDS_1740,
+KDS_1867, KDS_1898, KDS_1954 and KDS_2100. They are the PDF files written by
+`compare_kin_models.R` in each `KDS_<year>_results` folder, converted to PNG at 110 dpi
+(`pdftoppm -png -r 110 -singlefile`). To update them, rerun the script and convert again
+under the same names.
+<!-- <<< Claude 2026-12-01 end -->

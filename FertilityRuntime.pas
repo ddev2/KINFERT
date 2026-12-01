@@ -15,9 +15,16 @@ uses
 	procedure writeGeneralTables (objOutputFert: TOutputFertility);
 	procedure resetFertilityCounts;
 	procedure resetFertilityCountsThisSetting;
+	procedure keepSchedulesOfThisSetting (pDemReg: pStructDemographicRegimeSettings);
+	procedure saveCountsOfThisSetting;
+	procedure restoreCountsOfThisSetting;
 	procedure reportFertilityChecks (pDemReg: pStructDemographicRegimeSettings);
+	var
+		{FALSE while run_all simulates a cohort that is not the last of the run. The
+		 individual fertility file belongs to the run: it is opened with its first woman and
+		 must be closed, and zipped, after the last cohort only.}
+		gLastCohortOfRun: boolean = true;
 	function outputFileNameHeader (
-							bootstrap_ind : longint;
 							pDemReg: pStructDemographicRegimeSettings;
 							openFiles: boolean): boolean;
 	procedure checkStepsAndStablePopulation;
@@ -37,9 +44,9 @@ uses
 							objOutputFert: TOutputFertility;
 							var arrayPartners: ArrayOfPersonMemoryBlock;
 							useArrayGrooms: boolean = false;
-							const arrayChildren: arrayOfInfoChild = nil;
 							param_newPartnershipLife: boolean = true;
-							isThreaded: boolean = false): longint;
+							isThreaded: boolean = false;
+							yearBirthMother: double = kNotDefined): longint;	{the woman's date of birth, when known}
 
 	procedure calcFecGenNuptMas (
 								randomGenerator: TRandomNumberGenerator;							
@@ -48,8 +55,11 @@ uses
 								objUnionTable: TUnionTable;
 								computeDemReg: boolean;
 								var idWoman: longint;
-								const arrayChildren: arrayOfInfoChild;
 								isInitFertility: boolean = false);
+	{the interview ages of the survey file come from a generator of their own, so that
+	 switching the survey file on does not change the simulated population. Called at the start
+	 of each run, so that a run with the same random sequence draws the same interview ages.}
+	procedure resetSurveyRandom;
 
 implementation
 
@@ -59,8 +69,41 @@ const
 	 fertility the adjusted ratios produce is within the tolerance of the one asked for.
 	 One hundredth of a child is below what the model can distinguish, since computeTFRfromPPRs
 	 rounds its result to three decimals.}
-	kMaxIterationsPPR = 4;
+	{at most ten passes: each parity settles after the ones below it,
+	 so the passes go down the parities}
+	kMaxIterationsPPR = 10;
+	{the search by total fertility keeps its four passes}
+	kMaxPassesByTotal = 4;
+	{and its tolerance on the cohort total fertility}
 	kPPRTargetTolerance = 0.01;
+	{a parity is adjusted on its own while at least this many women of the calibration sample
+	 reach it, and from the first parity reached by fewer, all the parities above are adjusted
+	 together, on their mean progression ratio (Devolder 2018, Population 73(1), equation 5)}
+	kMinWomenOwnPPR = 500;
+	{a ratio is within its target when the gap is at most twice its sampling error, and in any
+	 case when it is at most this}
+	kPPRMinTolerance = 0.005;
+	{an adjusted ratio at this level means that nobody stops by choice: the biological limit}
+	kPPRNaturalLimit = 0.999;
+	{the largest gap allowed between the life expectancy of a survival table and the value it was
+	 built from. The table interpolates the model life tables between two levels and then between
+	 five-year ages, which moves its expectation a little away from the published value: by 0.17
+	 year at e0 = 20, 0.11 at 32, 0.05 at 50 and less above (measured on 16 November 2026).}
+	kE0TableTolerance = 0.25;
+
+var
+	gSchedulesOfSettingKept: boolean = false;
+	gSetting_temporary_sterility: array of double;
+	gSetting_AccDurationWaitingTime: array [0..kMaxIndBirthIntervals] of array of double;
+	{and the counts of that setting, set aside while FERTILITY_loops rebuilds the first regime}
+	gSaved_amenorrhea: array [0..kMaxMonthTemporarySterility] of longint;
+	gSaved_intrauterine_month: array [0..8] of longint;
+	gSaved_spacing: array [0..kMaxIndBirthIntervals, 0..kMaxDurationContraceptionInBirthIntervals] of longint;
+	gSaved_birthsBySex: array [Sex] of longint;
+	{the deaths drawn for the newborns, in thousandths of a year, and what the tables they were
+	 drawn from give, for the check of life expectancy. 64 bit, since a large run sums more than
+	 two thousand million thousandths.}
+	gE0_n, gE0_sum, gE0_sumSquares, gE0_sumExpected: array [Sex] of int64;
 
 	function compute_aprioriDF(pDemReg: pStructDemographicRegimeSettings): double;
 	var
@@ -95,6 +138,7 @@ const
 	{once at the start of a run, for everything}
 	var
 		i: longint;
+		aSexE0: Sex;
 	begin
 		for i := kMinAgeFert to kMaxAgeFert do gCount_ageSterile [i] := 0;
 		for i := 0 to kMaxAgeFert do begin
@@ -105,6 +149,13 @@ const
 		gHasObserved_definitive_sterility := false;
 		gHasObserved_intrauterine_risk := false;
 		gHasObserved_stillbirth_risk := false;
+		for aSexE0 := low (Sex) to high (Sex) do begin
+			gE0_n [aSexE0] := 0;
+			gE0_sum [aSexE0] := 0;
+			gE0_sumSquares [aSexE0] := 0;
+			gE0_sumExpected [aSexE0] := 0;
+		end;
+		resetNuptialityCounts;
 		gCountSimulationSettings := 0;
 		resetFertilityCountsThisSetting;
 		gCountSimulationSettings := 0;			{the first setting counts itself when it starts}
@@ -129,6 +180,300 @@ const
 		gHasObserved_temporary_sterility := false;
 		gHasObserved_distrib_intrauterine := false;
 		Inc (gCountSimulationSettings);
+		gSchedulesOfSettingKept := false;
+	end;
+
+	procedure keepSchedulesOfThisSetting (pDemReg: pStructDemographicRegimeSettings);
+	var
+		parity: longint;
+	begin
+		gSetting_temporary_sterility := copy (pDemReg^.temporary_sterility);
+		for parity := 0 to kMaxIndBirthIntervals do
+			gSetting_AccDurationWaitingTime [parity] := copy (pDemReg^.AccDurationWaitingTime [parity]);
+		gSchedulesOfSettingKept := true;
+	end;
+
+	procedure saveCountsOfThisSetting;
+	begin
+		Move (gCount_amenorrhea, gSaved_amenorrhea, SizeOf (gCount_amenorrhea));
+		Move (gCount_intrauterine_month, gSaved_intrauterine_month, SizeOf (gCount_intrauterine_month));
+		Move (gCount_spacing, gSaved_spacing, SizeOf (gCount_spacing));
+		Move (gCount_birthsBySex, gSaved_birthsBySex, SizeOf (gCount_birthsBySex));
+	end;
+
+	procedure restoreCountsOfThisSetting;
+	begin
+		Move (gSaved_amenorrhea, gCount_amenorrhea, SizeOf (gCount_amenorrhea));
+		Move (gSaved_intrauterine_month, gCount_intrauterine_month, SizeOf (gCount_intrauterine_month));
+		Move (gSaved_spacing, gCount_spacing, SizeOf (gCount_spacing));
+		Move (gSaved_birthsBySex, gCount_birthsBySex, SizeOf (gCount_birthsBySex));
+	end;
+
+	type
+		TWomenByAgeAtUnion = array [kMinAgeFert..kMaxAgeFert] of longint;
+
+	procedure womenByAgeAtUnion (pDemReg: pStructDemographicRegimeSettings; out numWomen: TWomenByAgeAtUnion);
+	{how many of the nWomenPar women of the FERTILITY model enter their first union at each
+	 whole age from kMinAgeFert to kMaxAgeFert. Each age used to receive round (nWomenPar *
+	 union_women [age]) women on its own. That drops every age whose share is below half a woman,
+	 which cuts both tails of the schedule, and lets the rounding errors add up: with 1,000 women
+	 and a mean age at union of 21.36 years, the ages simulated had a standard deviation of 5.29
+	 for a schedule of 5.41, and with 200 women of 4.99. The cumulative schedule is rounded
+	 instead, and each age receives the difference between two successive rounded values. The
+	 total is then the share of the schedule rounded once, each age is within one woman of its
+	 share, and the tails are kept: an age worth 0.3 women receives one woman wherever the share
+	 accumulated so far crosses a half, about three times in ten.
+	 The schedule beyond kMaxAgeFert is not simulated, as before. Those women are counted with the
+	 women never in union, which changes nothing in their fertility.}
+	var
+		age, allocated: longint;
+		cumulative: double;
+	begin
+		allocated := 0;
+		cumulative := 0.0;
+		for age := kMinAgeFert to kMaxAgeFert do
+			if g_GENPARAM.FIXED_FERTILITY.value then begin
+				if (age = g_FIXED_FERTILITY_DATA.ageUnionWoman) then
+					numWomen [age] := pDemReg^.lp[nWomenPar].value
+				else
+					numWomen [age] := 0;
+			end else begin
+				cumulative := cumulative + pDemReg^.lp[nWomenPar].value * pDemReg^.pCurrUnionInfo^.union_women [age];
+				numWomen [age] := round (cumulative) - allocated;
+				allocated := allocated + numWomen [age];
+			end;
+	end;
+
+	procedure reportFirstUnionChecks (pDemReg: pStructDemographicRegimeSettings);
+	{At the end of the run by reportFertilityChecks. Three comparisons:
+
+	 1. chk_nup_ageUnionSchedule: the schedule of ages at first union built for each regime and
+	    each sex, against the mean, the standard deviation and the proportion ever in union asked
+	    for. This tests initStandardNuptiality and RodTrussFirstUnion. The schedule is cut at the
+	    last age at union, 74 for women and 79 for men, and rescaled, which lowers its mean and
+	    its standard deviation when the mean asked for is high: for women the standard deviation
+	    falls more than 2 per cent short from a mean of about 31 years.
+	 2. chk_nup_ageUnionRealised: the ages drawn by calc_ageUnion against the schedule each of
+	    them was drawn from, within sampling error, which tests the sampler. In the FERTILITY
+	    model the women are allotted to the ages at union rather than drawn, and the allotment of
+	    womenByAgeAtUnion is compared with the part of the schedule it covers.
+	 3. chk_nup_everInUnion: the share of the draws in which staying single was possible that end
+	    in a union, against the schedule. In the FERTILITY model, the share of the nWomenPar women
+	    allotted an age at union, against the part of the schedule up to kMaxAgeFert.
+
+	 The schedule check takes the largest gap over all the regimes of the run (the cohorts of a
+	 cohort file each have one), and the log shows the schedule of the regime of the run.}
+	const
+		kMeanTolerance = 0.1;			{years}
+		kMeanToleranceFixed = 0.5;		{a fixed age at union is the whole year trunc (mean), drawn at mid year}
+		kStdRelativeTolerance = 0.02;
+		kEverTolerance = 1.0e-6;
+		{The standard error of a standard deviation estimated from n draws is
+		 sd sqrt ((kurtosis - 1) / (4 n)). The schedules of age at first union have a kurtosis
+		 between 4 and 6.5; 9 is taken to be safe.}
+		kKurtosisBound = 9.0;
+	var
+		ind, nRegimes, age: longint;
+		pReg: pStructDemographicRegimeSettings;
+		pN: pNuptialitySettings;
+		aSex: Sex;
+		fixedAge: boolean;
+		pEver, mean, meanSquares, sd, meanAsked, sdAsked, everAsked, tolerance: double;
+		worstMeanRatio, worstMean, worstMeanAsked, worstMeanTolerance: double;
+		worstSdRatio, worstSd, worstSdAsked, worstSdTolerance: double;
+		worstEver, worstEverAsked: double;
+		n: int64;
+		meanObserved, meanExpected, sdObserved, sdExpected, propObserved, propExpected: double;
+		numWomen: TWomenByAgeAtUnion;
+		total, sumAges, sumSquares, share, meanSchedule, squaresSchedule, weight: double;
+	begin
+		fixedAge := g_GENPARAM.FIXED_FERTILITY.value or
+				g_GENPARAM.fixedParameters [fixedUnionAge].state.value;
+
+		{1. the schedules against the parameters}
+		worstMeanRatio := -1.0;
+		worstMean := 0.0;  worstMeanAsked := 0.0;  worstMeanTolerance := kMeanTolerance;
+		worstSdRatio := -1.0;
+		worstSd := 0.0;  worstSdAsked := 0.0;  worstSdTolerance := 0.0;
+		worstEver := 0.0;  worstEverAsked := 0.0;
+		nRegimes := 0;
+		for ind := -1 to high (longint) do begin
+			if ind = -1 then
+				pReg := pDemReg
+			else if (g_pCOHORT_COLLECTION <> nil) and (ind <= g_pCOHORT_COLLECTION^.nCohorts) and
+					(ind < Length (g_pCOHORT_COLLECTION^.data)) then
+				pReg := g_pCOHORT_COLLECTION^.data [ind]
+			else
+				break;
+			if (pReg = nil) or (pReg^.pCurrUnionInfo = nil) then continue;
+			{the regime of the run is often also the first cohort of the collection}
+			if (ind >= 0) and (pReg = pDemReg) then continue;
+			pN := pReg^.pCurrUnionInfo;
+			for aSex := low (Sex) to high (Sex) do begin
+				if aSex = woman then
+					scheduleOfFirstUnion (pN^.prop_cel_women, kMinAgeUnion_women, kMaxAgeUnion_women, pEver, mean, meanSquares)
+				else
+					scheduleOfFirstUnion (pN^.prop_cel_men, kMinAgeUnion_men, kMaxAgeUnion_men, pEver, mean, meanSquares);
+				{a schedule that was never built, or in which nobody enters a union, which
+				 chk_nup_everInUnionZero reports}
+				if (pEver <= 0.0) then continue;
+				Inc (nRegimes);
+				sd := sqrt (max (0.0, meanSquares - sqr (mean)));
+				meanAsked := pN^.unionParam [aSex, meanUnion];
+				sdAsked := pN^.unionParam [aSex, stdUnion];
+				everAsked := pN^.unionParam [aSex, freqFinUnion];
+				{a schedule given in the settings file is not built from the parameters, so it is not
+				 compared with them}
+				if ((aSex = woman) and tableOverridden ('PROP_SINGLE_WOMEN')) or
+						((aSex = man) and tableOverridden ('PROP_SINGLE_MEN')) then begin
+					if (ind = -1) then
+						memoWriteLn (['Age at first union (', sSex [aSex], '), schedule given in the settings file: mean ', mean,
+								', standard deviation ', sd, ', ever in union ', pEver]);
+					Dec (nRegimes);
+					continue;
+				end;
+				if fixedAge then
+					tolerance := kMeanToleranceFixed
+				else
+					tolerance := kMeanTolerance;
+				if (abs (mean - meanAsked) / tolerance > worstMeanRatio) then begin
+					worstMeanRatio := abs (mean - meanAsked) / tolerance;
+					worstMean := mean;
+					worstMeanAsked := meanAsked;
+					worstMeanTolerance := tolerance;
+				end;
+				{a fixed age at union asks for no spread}
+				if not fixedAge and (sdAsked > 0.0) then
+					if (abs (sd - sdAsked) / (kStdRelativeTolerance * sdAsked) > worstSdRatio) then begin
+						worstSdRatio := abs (sd - sdAsked) / (kStdRelativeTolerance * sdAsked);
+						worstSd := sd;
+						worstSdAsked := sdAsked;
+						worstSdTolerance := kStdRelativeTolerance * sdAsked;
+					end;
+				if (abs (pEver - everAsked) >= abs (worstEver - worstEverAsked)) then begin
+					worstEver := pEver;
+					worstEverAsked := everAsked;
+				end;
+				if (ind = -1) then
+					memoWriteLn (['Age at first union (', sSex [aSex], '), schedule: mean ', mean,
+							', standard deviation ', sd, ', ever in union ', pEver,
+							'; asked for: mean ', meanAsked, ', standard deviation ', sdAsked,
+							', ever in union ', everAsked]);
+			end;
+		end;
+		if (nRegimes > 0) then begin
+			checkValue (chk_nup_ageUnionSchedule, worstMean, worstMeanAsked, worstMeanTolerance);
+			if (worstSdRatio >= 0.0) then
+				checkValue (chk_nup_ageUnionSchedule, worstSd, worstSdAsked, worstSdTolerance);
+			checkValue (chk_nup_ageUnionSchedule, worstEver, worstEverAsked, kEverTolerance);
+			if (nRegimes > 2) then
+				memoWriteLn (['Age at first union, largest gaps over the ', nRegimes,
+						' schedules of the run: mean ', worstMean, ' for ', worstMeanAsked,
+						', standard deviation ', worstSd, ' for ', worstSdAsked,
+						', ever in union ', worstEver, ' for ', worstEverAsked]);
+		end;
+
+		{2 and 3. the ages drawn in the network against the schedules they were drawn from}
+		for aSex := low (Sex) to high (Sex) do begin
+			n := gNupDraw_n [aSex];
+			if (n > 1) then begin
+				meanObserved := gNupDraw_sum [aSex] / n / 1000.0;
+				meanExpected := gNupDraw_sumExpected [aSex] / n / 1000.0;
+				sdObserved := sqrt (max (0.0, gNupDraw_sumSquares [aSex] / n / 1.0e6 - sqr (meanObserved)));
+				sdExpected := sqrt (max (0.0, gNupDraw_sumExpectedSquares [aSex] / n / 1.0e6 - sqr (meanExpected)));
+				{the rounding to a thousandth of a year adds at most half of one to each mean}
+				checkValue (chk_nup_ageUnionRealised, meanObserved, meanExpected,
+						4.0 * sdExpected / sqrt (n) + 0.001);
+				checkValue (chk_nup_ageUnionRealised, sdObserved, sdExpected,
+						4.0 * sdExpected * sqrt ((kKurtosisBound - 1.0) / (4.0 * n)) + 0.001);
+				memoWriteLn (['Age at first union drawn (', sSex [aSex], '): mean ', meanObserved,
+						', standard deviation ', sdObserved, ', over ', n, ' unions; the schedules give ',
+						meanExpected, ' and ', sdExpected]);
+			end;
+			n := gNupEver_n [aSex];
+			if (n > 0) then begin
+				propObserved := gNupEver_inUnion [aSex] / n;
+				propExpected := gNupEver_sumExpected [aSex] / n / 1.0e6;
+				checkValue (chk_nup_everInUnion, propObserved, propExpected,
+						4.0 * sqrt (propExpected * (1.0 - propExpected) / n) + 1.0e-6);
+				memoWriteLn (['Ever in union (', sSex [aSex], '): drawn ', propObserved,
+						', over ', n, ' persons; the schedules give ', propExpected]);
+			end;
+		end;
+
+		{2 and 3 in the FERTILITY model: the women allotted to each age at union. Each of them
+		 enters her union at a moment drawn evenly over the year centred on that age, so the
+		 allotment and the schedule are both read with 1/12 added to the square of each age.
+		 Rounding the cumulative schedule moves each partial sum by at most half a woman, which
+		 bounds the error on the mean at kMaxAgeFert - kMinAgeFert + 1 years divided by the number
+		 of women allotted.}
+		if g_GENPARAM.FERTILITY.value and (pDemReg <> nil) and (pDemReg^.pCurrUnionInfo <> nil) and
+				(pDemReg^.lp[nWomenPar].value > 0) then begin
+			womenByAgeAtUnion (pDemReg, numWomen);
+			total := 0.0;  sumAges := 0.0;  sumSquares := 0.0;
+			share := 0.0;  meanSchedule := 0.0;  squaresSchedule := 0.0;
+			for age := kMinAgeFert to kMaxAgeFert do begin
+				total := total + numWomen [age];
+				sumAges := sumAges + numWomen [age] * age;
+				sumSquares := sumSquares + numWomen [age] * (sqr (age) + 1.0 / 12.0);
+				weight := pDemReg^.pCurrUnionInfo^.union_women [age];
+				share := share + weight;
+				meanSchedule := meanSchedule + weight * age;
+				squaresSchedule := squaresSchedule + weight * (sqr (age) + 1.0 / 12.0);
+			end;
+			if (total > 0.0) and (share > 0.0) then begin
+				meanObserved := sumAges / total;
+				sdObserved := sqrt (max (0.0, sumSquares / total - sqr (meanObserved)));
+				meanExpected := meanSchedule / share;
+				sdExpected := sqrt (max (0.0, squaresSchedule / share - sqr (meanExpected)));
+				tolerance := (kMaxAgeFert - kMinAgeFert + 1) / total;
+				checkValue (chk_nup_ageUnionRealised, meanObserved, meanExpected, tolerance);
+				checkValue (chk_nup_ageUnionRealised, sdObserved, sdExpected,
+						kStdRelativeTolerance * sdExpected + tolerance);
+				propObserved := total / pDemReg^.lp[nWomenPar].value;
+				checkValue (chk_nup_everInUnion, propObserved, share, 1.0 / pDemReg^.lp[nWomenPar].value);
+				memoWriteLn (['Age at first union of the women of the FERTILITY model: mean ', meanObserved,
+						', standard deviation ', sdObserved, ', for ', round (total), ' women in union out of ',
+						pDemReg^.lp[nWomenPar].value, '; the schedule up to age ', kMaxAgeFert, ' gives ',
+						meanExpected, ' and ', sdExpected, ', ever in union ', share,
+						', and puts ', (1.0 - pDemReg^.pCurrUnionInfo^.prop_cel_women [kMaxAgeSingle_women]) - share,
+						' of the women in a first union after that age']);
+			end;
+		end;
+	end;
+
+	procedure reportEndOfUnionCheck;
+	{the age of a woman at the end of her unions, on her own age scale. A union ends at
+	 the first of her death, her partner's death and a separation, and calc_ageDeath puts every
+	 person still alive at the last age of the survival table, kMaxAgeLife, into that year. The
+	 model life tables leave at most about 5 in a hundred thousand births alive at that age (at
+	 a life expectancy of 112 years), so the share of unions ending in that year must stay close
+	 to zero. A larger share means the ends of union pile up against the limit of the tables, for
+	 instance with a survival table read from a settings file that does not fall to zero. A
+	 partner who dies at the limit of his own table ends the union at that age moved by the
+	 difference between the two ages at union, so the log also gives the share at 100 and over.}
+	const
+		kOldestShareTolerance = 0.001;
+	var
+		age: longint;
+		total, sumAges, aged100, oldest: double;
+	begin
+		total := 0.0;
+		sumAges := 0.0;
+		aged100 := 0.0;
+		for age := low (gEndUnion_count) to high (gEndUnion_count) do begin
+			total := total + gEndUnion_count [age];
+			sumAges := sumAges + gEndUnion_count [age] * (age + 0.5);
+			if (age >= 100) then
+				aged100 := aged100 + gEndUnion_count [age];
+		end;
+		if (total > 0.0) then begin
+			oldest := (gEndUnion_count [kMaxAgeLife] + gEndUnion_count [kMaxAgeLife + 1]) / total;
+			checkValue (chk_nup_endUnionOldestAge, oldest, 0.0, kOldestShareTolerance);
+			memoWriteLn (['Unions ended: ', round (total), ', mean age of the woman at the end ', sumAges / total,
+					', share at 100 and over ', aged100 / total, ', share in the last year of the survival tables ',
+					oldest, ', unions with no end ', gEndUnion_none]);
+		end;
 	end;
 
 	procedure reportFertilityChecks (pDemReg: pStructDemographicRegimeSettings);
@@ -139,7 +484,22 @@ const
 		total, running, propWomen, expected, standardError: double;
 		nConceptions, nAbortions, nStillbirths: double;
 		expectedAbortion, expectedStillbirth: double;
+		sterilitySchedule: array of double;
+		waitingSchedule: array [0..kMaxIndBirthIntervals] of array of double;
+		aSex: Sex;
+		meanObserved, meanExpected, variance, e0Param, e0Table, worstGap, worstParam, worstTable: double;
+		nRegimes, ind: longint;
+		pReg: pStructDemographicRegimeSettings;
 	begin
+		if gSchedulesOfSettingKept then begin
+			sterilitySchedule := gSetting_temporary_sterility;
+			for parity := 0 to kMaxIndBirthIntervals do
+				waitingSchedule [parity] := gSetting_AccDurationWaitingTime [parity];
+		end else begin
+			sterilitySchedule := pDemReg^.temporary_sterility;
+			for parity := 0 to kMaxIndBirthIntervals do
+				waitingSchedule [parity] := pDemReg^.AccDurationWaitingTime [parity];
+		end;
 		{what the run actually drew, so that a check with nothing to compare says why}
 		n := 0;
 		for i := kMinAgeFert to kMaxAgeFert do n := n + gCount_ageSterile [i];
@@ -189,9 +549,9 @@ const
 			counts [i] := gCount_amenorrhea [i];
 			n := n + gCount_amenorrhea [i];
 			if (i = 0) then
-				theoretical [0] := 1.0 - pDemReg^.temporary_sterility [0]
+				theoretical [0] := 1.0 - sterilitySchedule [0]
 			else
-				theoretical [i] := pDemReg^.temporary_sterility [i-1] - pDemReg^.temporary_sterility [i];
+				theoretical [i] := sterilitySchedule [i-1] - sterilitySchedule [i];
 		end;
 		if (n > 0) then begin
 			checkDistribution (chk_fer_amenorrhea, slice (counts, kMaxMonthTemporarySterility + 1),
@@ -273,10 +633,9 @@ const
 				counts [k] := gCount_spacing [parity, k];
 				n := n + counts [k];
 				if (k = 0) then
-					theoretical [0] := pDemReg^.AccDurationWaitingTime [parity] [0]
+					theoretical [0] := waitingSchedule [parity] [0]
 				else
-					theoretical [k] := pDemReg^.AccDurationWaitingTime [parity] [k] -
-										pDemReg^.AccDurationWaitingTime [parity] [k-1];
+					theoretical [k] := waitingSchedule [parity] [k] - waitingSchedule [parity] [k-1];
 			end;
 			if (n > 0) then begin
 				checkDistribution (chk_fer_spacingContraception,
@@ -300,6 +659,55 @@ const
 			memoWriteLn (['Proportion female at birth: simulated ', propWomen, ', asked for ', expected,
 						', over ', round (total), ' births']);
 		end;
+
+		{Life expectancy. First the deaths drawn for the newborns against the mean the tables
+		 they were drawn from give, which tests the sampler (with a cohort file each newborn adds the
+		 expectation of its own cohort). Then the table of each regime against the life expectancy it
+		 was asked for, which tests the construction of the table from the model life tables.}
+		for aSex := low (Sex) to high (Sex) do
+			if (gE0_n [aSex] > 1) then begin
+				meanObserved := gE0_sum [aSex] / gE0_n [aSex] / 1000.0;
+				meanExpected := gE0_sumExpected [aSex] / gE0_n [aSex] / 1000.0;
+				variance := max (0.0, gE0_sumSquares [aSex] / gE0_n [aSex] / 1.0e6 - sqr (meanObserved));
+				standardError := sqrt (variance / gE0_n [aSex]);
+				{the rounding to a thousandth of a year adds at most half of one to the mean}
+				checkValue (chk_mor_e0Realised, meanObserved, meanExpected, 4.0 * standardError + 0.0005);
+				memoWriteLn (['Life expectancy at birth of the newborns (', sSex [aSex], '): simulated ',
+						meanObserved, ', expected from the tables ', meanExpected, ', over ', gE0_n [aSex], ' births']);
+			end;
+		worstGap := -1.0;
+		worstParam := 0.0;
+		worstTable := 0.0;
+		nRegimes := 0;
+		for ind := -1 to high (longint) do begin
+			if ind = -1 then
+				pReg := g_pDEM_REG
+			else if (g_pCOHORT_COLLECTION <> nil) and (ind <= g_pCOHORT_COLLECTION^.nCohorts) and
+					(ind < Length (g_pCOHORT_COLLECTION^.data)) then
+				pReg := g_pCOHORT_COLLECTION^.data [ind]
+			else
+				break;
+			if (pReg = nil) then continue;
+			for aSex := low (Sex) to high (Sex) do
+				if tableAndParameterE0 (pReg, aSex, e0Param, e0Table) then begin
+					Inc (nRegimes);
+					if abs (e0Table - e0Param) > worstGap then begin
+						worstGap := abs (e0Table - e0Param);
+						worstParam := e0Param;
+						worstTable := e0Table;
+					end;
+				end;
+		end;
+		if (nRegimes > 0) then begin
+			checkValue (chk_mor_e0Table, worstTable, worstParam, kE0TableTolerance);
+			memoWriteLn (['Life expectancy of the survival tables: largest gap to the value asked for ',
+					worstGap, ' years (', worstTable, ' for ', worstParam, ')']);
+		end;
+
+		{the age at first union and the proportion ever in union; the age at
+		 the end of a union}
+		reportFirstUnionChecks (pDemReg);
+		reportEndOfUnionCheck;
 	end;
 
 	procedure writeGeneralTables (objOutputFert: TOutputFertility);
@@ -335,7 +743,7 @@ const
 	end;
 		
 	{============ OUTPUT FILE NAME AND HEADER ============}
-	function outputFileNameHeader (bootstrap_ind: longint; pDemReg: pStructDemographicRegimeSettings; openFiles: boolean): boolean;
+	function outputFileNameHeader (pDemReg: pStructDemographicRegimeSettings; openFiles: boolean): boolean;
 	var
 			fileName: string;
 			resultat: boolean;
@@ -377,11 +785,11 @@ const
 		end;
 		
 		if g_GENPARAM.FERTILITY.value and openFiles and not g_silentMode then
-			if not initSpecificFileOut( fileName, bootstrap_ind ) then
+			if not initSpecificFileOut( fileName ) then
 				goto error;
 		
 		if 	g_GENPARAM.KINSHIP.value and openFiles then
-			if not initAggrKinshipFile ( fileName, true, bootstrap_ind ) then
+			if not initAggrKinshipFile ( fileName, true ) then
 				goto error;
 			
 		{First line in case there are steps}
@@ -442,7 +850,7 @@ const
 	procedure MessAmeno (pRP: pRunParamRec; pDemReg: pStructDemographicRegimeSettings);
 	begin
 		if ( g_GENPARAM.RUNTIME[nStepsAmeno].value > 1 ) then begin
-			aWriteLnAll ( cStringOf (['amenorrhea alpha:', tab, pDemReg^.dp[amenorrhea_alpha].value + 2.4 * (pRP^.indFertAmeno-1) / (g_GENPARAM.RUNTIME[nStepsAmeno].value-1)]) );
+			aWriteLnAll ( cStringOf (['amenorrhea alpha:', tab, pRP^.valFertAmeno]) );
 		end else begin
 			aWriteLnAll ( cStringOf (['amenorrhea alpha:', tab, pDemReg^.dp[amenorrhea_alpha].value]) );
 		end;
@@ -482,9 +890,7 @@ const
 
 	procedure checkStepsAndStablePopulation;
 	begin
-		if not StablePopulation() or g_GENPARAM.OUTPUT_BOOTSTRAP_MULTIPLE_INDIV_FILES.value then begin
-		// Steps are allowed only for stable population simulation
-		// or non bootstrapping
+		if not StablePopulation() then begin
 			g_GENPARAM.RUNTIME[nStepsUnion_mean].value := 1;
 			g_GENPARAM.RUNTIME[nStepsUnion_prop].value := 1;
 			g_GENPARAM.RUNTIME[nStepsUnion_Dev].value := 1;
@@ -626,7 +1032,7 @@ const
 		result := true;
 		
 if gRunFromIDE then
-	move (ageDurationEvents.ages, mem_ages{%H-}, sizeOf(mem_ages));
+	mem_ages := ageDurationEvents.ages;	{a copy to look at in the debugger; the same type, so no move is needed}
 
 		{woman's age at first union}
 		ageDurationEvents.ages[le_union, woman] := max ( kMinAgeUnion, ageDurationEvents.ages[le_union, woman] );
@@ -640,26 +1046,33 @@ try // 1
 		begin
 			dummy := randomGenerator.alea0;
 			ageDurationEvents.ages[le_union, man] := kMinAgeUnion_men;
+			{the walk always ends inside the row. aggregateNupt sets every cell of the cumulative
+			 row from the last age at union of men (79) to kMaxAgeUnion to exactly 1.0, and dummy is below 1,
+			 so no end condition is needed. The fixed ages at union build rows that end at 1.0 too.}
 			while dummy > pDemReg^.pCurrUnionInfo^.union_women_men[trunc (ageDurationEvents.ages[le_union, woman]), aggregated, trunc (ageDurationEvents.ages[le_union, man])] do
 			begin
 				ageDurationEvents.ages[le_union, man] := ageDurationEvents.ages[le_union, man] + 1;
 			end;
 			{Month of the man's age at union}
 			{ages at union are at midyear, so we subtract 0.5}
-			ageDurationEvents.ages[le_union, man] := max (kMinAgeUnion, ageDurationEvents.ages[le_union, man] + randomGenerator.alea(0.0, 0.99999999) - 0.5 );
+			{floored at kMinAgeUnion_men rather than at kMinAgeUnion.
+			 The whole age is drawn from kMinAgeUnion_men up, and the shift to mid year put half of the men
+			 drawn at that age between 13.5 and 14, below the axis of the groom index; they are now 14.0.}
+			ageDurationEvents.ages[le_union, man] := max (kMinAgeUnion_men, ageDurationEvents.ages[le_union, man] + randomGenerator.alea(0.0, 0.99999999) - 0.5 );
 		end;
 
 if gRunFromIDE then
-	move (ageDurationEvents.ages, mem_ages2{%H-}, sizeOf(mem_ages));
+	mem_ages2 := ageDurationEvents.ages;	{a copy to look at in the debugger; the same type, so no move is needed}
 
 		{Age at death of the man}
 		{age at death are NOT at midyear}
 		if deathMan and (ageDurationEvents.ages[le_death, man] = kNotDefined) then
 		begin
 			{Year of death of man}
-			cohort_man := pDemReg^.yearOfBirth.value - trunc (ageDurationEvents.ages[le_union, man] - ageDurationEvents.ages[le_union, woman]);
-			ageDurationEvents.ages[le_death, man] := max (ageDurationEvents.ages[le_union, man] + 0.1,
-					calc_ageDeath(randomGenerator, trunc (ageDurationEvents.ages[le_union, man]), getCohort_p(cohort_man)^.mortalityInfo.survival_men, man)
+			cohort_man := pDemReg^.yearOfBirth.value -
+				trunc (ageDurationEvents.ages[le_union, man] - ageDurationEvents.ages[le_union, woman]);
+			ageDurationEvents.ages[le_death, man] := max (ageDurationEvents.ages[le_union, man] + 1.0 / 730.0,
+					calc_ageDeath(randomGenerator, ageDurationEvents.ages[le_union, man], getCohort_p(cohort_man)^.mortalityInfo.survival_men, man)
 				);
 			if g_GENPARAM.FIXED_FERTILITY.value and (ageDurationEvents.ages[le_death, man] < 40) then
 				ageDurationEvents.ages[le_death, man] := 40;
@@ -670,14 +1083,14 @@ if gRunFromIDE then
 		begin
 			{age at death of the woman}
 			if ageDurationEvents.ages[le_death, woman] = kNotDefined then begin
-				ageDurationEvents.ages[le_death, woman] := max (ageDurationEvents.ages[le_union, woman] + 0.1,
-						calc_ageDeath(randomGenerator, trunc (ageDurationEvents.ages[le_union, woman]), pDemReg^.mortalityInfo.survival_women, woman)
+				ageDurationEvents.ages[le_death, woman] := max (ageDurationEvents.ages[le_union, woman] + 1.0 / 730.0,
+						calc_ageDeath(randomGenerator, ageDurationEvents.ages[le_union, woman], pDemReg^.mortalityInfo.survival_women, woman)
 					);
 			if g_GENPARAM.FIXED_FERTILITY.value and (ageDurationEvents.ages[le_death, woman] < 40) then
 				ageDurationEvents.ages[le_death, woman] := 40;
 			end;
 if gRunFromIDE then
-	move (ageDurationEvents.ages, mem_ages3{%H-}, sizeOf(mem_ages));
+	mem_ages3 := ageDurationEvents.ages;	{a copy to look at in the debugger; the same type, so no move is needed}
 		end;
 
 		if	(ageDurationEvents.ages[le_union, woman] <> kNotDefined) and (ageDurationEvents.ages[le_death, woman] <> kNotDefined) and
@@ -797,11 +1210,16 @@ end;
 				{date ---}
 				monthStart := trunc (unionStates.Unions [0].ages[le_union, woman] * 12);
 				currMonth := trunc (ageMotherAtChildbirth * 12);
-				durationUnion := currMonth - monthStart + kLivingBirth_durationPregnancyInMonths;
+				{currMonth is here the month of the birth, not of the conception as in the
+				 simulation, so the duration of the union and the end of the pregnancy are taken at
+				 currMonth and the conception nine months before. Before, the birth was stored nine
+				 months late (a first birth at 26.5 at month 327 instead of 318) and the conception
+				 was not defined. Nothing else depends on these fields here: the ages are unchanged.}
+				durationUnion := currMonth - monthStart;
 				deathChildSinceBirthOfMotherInMonths := ageToLunarMonths (ageDeath + ageMotherAtChildbirth);
 				monthStartInterval := calcStartInterval (pChild, monthStart);
-				monthFecundation := kNotDefined;
-				monthEndPregnancy := currMonth + kLivingBirth_durationPregnancyInMonths;
+				monthFecundation := currMonth - kLivingBirth_durationPregnancyInMonths;
+				monthEndPregnancy := currMonth;
 				monthNewOvulation := kNotDefined;
 			end;
 		end;
@@ -823,6 +1241,16 @@ is created anew, but if param_newPartnershipLife is FALSE, then FecundLife param
 isThreaded is true if the function is called from a parallel thread,
 which will prevent some things, like the use of the time profiler as well as writing to files or to the screen
 }
+// ==> Claude level 8  KF-148 OPEN-LOW
+//   KF-148: A second implementation of calcNbChildren as a cross-check
+//   calcNbChildren and its nested routines share currMonth, nbChildren, endUnion, monthStart and
+//   pCurrChild by scope, and every bug found in it this year came from that. A rewrite from the
+//   demographic description, in its own unit, run beside the first on a sample of women with the
+//   same random numbers (copy and restore the generator state), compared on the whole outcome
+//   (months of conceptions and births, sexes, end of union and why, stopping, non-susceptible
+//   periods). Built in order: one union, separation, several unions, stopping. The DemoKin
+//   comparison does part of this from outside at lower cost.
+// <== Claude end
 	function calcCompleteFertilityWoman (
 							randomGenerator: TRandomNumberGenerator;							
 							pDemReg: pStructDemographicRegimeSettings;
@@ -836,9 +1264,9 @@ which will prevent some things, like the use of the time profiler as well as wri
 							objOutputFert: TOutputFertility;
 							var arrayPartners: ArrayOfPersonMemoryBlock;
 							useArrayGrooms: boolean = false;
-							const arrayChildren: arrayOfInfoChild = nil;
 							param_newPartnershipLife: boolean = true;
-							isThreaded: boolean = false): longint;
+							isThreaded: boolean = false;
+							yearBirthMother: double = kNotDefined): longint;	{the woman's date of birth, when known}
 	var
 		currPartnershipStatus: PartnershipStatusesType;
 
@@ -964,26 +1392,36 @@ which will prevent some things, like the use of the time profiler as well as wri
 				nonSusceptibleLiveBirth: longint;	{gestation and amenorrhea, counted from conception}
 				monthsSpacing: longint;				{months of spacing contraception after the birth}
 				
-				function AbortionOrStillBorn (nonSusceptiblePeriod: longint): longint;
+				function AbortionOrStillBorn (nonSusceptiblePeriod, pregnancyLength: longint): longint;
+				{nonSusceptiblePeriod is the time from the conception to the return of ovulation, which
+				 decides the exposure and is returned. pregnancyLength is the time from the conception to
+				 the end of the pregnancy, which gives the dates written in the record. For a miscarriage
+				 the two differ by the month of recovery; before, the record took the first one, so the
+				 loss and the age of the mother were dated one month late.}
 				begin
-					newChild (pCurrChild, arrayChildren);
+					newChild (pCurrChild);
 
 					with pCurrChild^ do
 					begin
 						livingAtBirth := false;
 						birthOrder := 0;
-						ageMotherAtChildbirth := lunarMonthsToAge (currMonth + nonSusceptiblePeriod);
+						ageMotherAtChildbirth := lunarMonthsToAge (currMonth + pregnancyLength);
 						ageFatherAtChildbirth := calcAgeFatherAtChildbirth (ageMotherAtChildbirth, currUnion, unionStates);
-						{DEBUG: CURIOUS NEGATIVE?? CHECK}
-						ageDeath := lunarMonthsToAge (nonSusceptiblePeriod - kLivingBirth_durationPregnancyInMonths);
+						ageDeath := lunarMonthsToAge (pregnancyLength - kLivingBirth_durationPregnancyInMonths);
 						
 						{date ---}
-						monthEndPregnancy := currMonth + nonSusceptiblePeriod;
-						durationUnion := currMonth - monthStart + nonSusceptiblePeriod;
+						monthEndPregnancy := currMonth + pregnancyLength;
+						durationUnion := currMonth - monthStart + pregnancyLength;
 						motherUnionNumber := unionStates.nbUnions;
 						monthStartInterval := calcStartInterval (pCurrChild, monthStart);
 
-						deathChildSinceBirthOfMotherInMonths := ageToLunarMonths (ageDeath + ageMotherAtChildbirth);
+						{the separation (endBySeparation) counts a record as a child of the union while this
+						 month is not past, so the pregnancy in progress counts from the conception, as for a
+						 live birth. For a loss it must stop at the end of the pregnancy. The negative ageDeath
+						 added to the age at the end gave a month before the end, a miscarriage of 2 months
+						 never counted and one of 8 months counted one month after it ended; with the
+						 corrected end above, the error would only have moved.}
+						deathChildSinceBirthOfMotherInMonths := monthEndPregnancy;
 					end;
 
 					AbortionOrStillBorn := nonSusceptiblePeriod;
@@ -999,6 +1437,8 @@ which will prevent some things, like the use of the time profiler as well as wri
 					maxMonthDeathChild: longint;
 					nbBirthsInDelivery, indBirthInDelivery: longint;
 					sexNewBorn: Sex;
+					pDemRegNewBorn: pStructDemographicRegimeSettings;	{the regime of the newborn's cohort}
+					thousandths: int64;	{the age at death in thousandths of a year}
 
 				begin {LivingBirth}					
 					testStopping := true;
@@ -1021,12 +1461,42 @@ which will prevent some things, like the use of the time profiler as well as wri
 					for indBirthInDelivery := 1 to nbBirthsInDelivery do begin // we take care of multiple births
 						sexNewBorn := sexAtBirth (randomGenerator, pDemReg, 0);
 						InterLockedIncrement (gCount_birthsBySex [sexNewBorn]);	{for the sex ratio at birth}
+						{The death of the newborn was drawn from pDemReg, the
+						 regime of the mother's cohort, born some thirty years earlier. That death is kept
+						 by the genealogy (see calcSiblings), so with a cohort file the whole life of a
+						 child followed the mortality of its mother's cohort. When the woman's date of
+						 birth is known (the women of the pool, the women and brides of a network), the
+						 death is drawn from the regime of the child's own cohort, before it can shorten
+						 the period of amenorrhea. Without it (the fertility part, the alternative mother
+						 algorithms) pDemReg is used, as before. In a stable population every cohort has
+						 the same regime, so nothing changes there.}
+						if yearBirthMother >= 0 then
+							pDemRegNewBorn := getCohort_p (trunc (yearBirthMother +
+									lunarMonthsToAge (currMonth + kLivingBirth_durationPregnancyInMonths)))
+						else
+							pDemRegNewBorn := pDemReg;
 						if sexNewBorn = woman then
 							ageDeathChild := calc_ageDeath (randomGenerator, 0,
-													pDemReg^.mortalityInfo.survival_women, woman)
+													pDemRegNewBorn^.mortalityInfo.survival_women, woman)
 						else
 							ageDeathChild := calc_ageDeath (randomGenerator, 0,
-													pDemReg^.mortalityInfo.survival_men, man);
+													pDemRegNewBorn^.mortalityInfo.survival_men, man);
+						{for the check of life expectancy at the end of the run}
+						thousandths := round (1000.0 * ageDeathChild);
+						InterLockedIncrement64 (gE0_n [sexNewBorn]);
+						InterLockedExchangeAdd64 (gE0_sum [sexNewBorn], thousandths);
+						InterLockedExchangeAdd64 (gE0_sumSquares [sexNewBorn], thousandths * thousandths);
+						if sexNewBorn = woman then
+							InterLockedExchangeAdd64 (gE0_sumExpected [sexNewBorn], round (1000.0 *
+									expectedAgeDeath (pDemRegNewBorn^.mortalityInfo.survival_women, woman)))
+						else
+							InterLockedExchangeAdd64 (gE0_sumExpected [sexNewBorn], round (1000.0 *
+									expectedAgeDeath (pDemRegNewBorn^.mortalityInfo.survival_men, man)));
+// ==> Claude level 5  KF-074 CHECK-HIGH
+//   KF-074: The interval after an infant death
+//   Shorter than after a surviving child, by the order of the shortening of breastfeeding and not by
+//   nine months.
+// <== Claude end
 						if ageDeathChild < 4 then
 							monthDeathChild [indBirthInDelivery] := ageToLunarMonths (ageDeathChild)
 						else
@@ -1037,7 +1507,7 @@ which will prevent some things, like the use of the time profiler as well as wri
 						Inc ( nbChildren );
 						Inc ( ageDurationEvents.nBirths );
 
-						newChild (pCurrChild, arrayChildren);
+						newChild (pCurrChild);
 
 						with pCurrChild^ do
 						begin
@@ -1091,12 +1561,13 @@ which will prevent some things, like the use of the time profiler as well as wri
 						{counted for the comparison with Barrett's distribution at the end of the run}
 						InterLockedIncrement (gCount_intrauterine_month [min (8, durationPregnancyInMonths)]);
 						
-						pregnancy := AbortionOrStillBorn (kIntrauterineMort_NonSusceptPeriod_minInMonths + durationPregnancyInMonths);
+						pregnancy := AbortionOrStillBorn (kIntrauterineMort_NonSusceptPeriod_minInMonths + durationPregnancyInMonths,
+									durationPregnancyInMonths);
 					end else
 					begin
 						{stillbirth}
 						InterLockedIncrement (gCount_stillbirth_byAge [max (0, min (kMaxAgeFert, currAge))]);
-						pregnancy := AbortionOrStillBorn (kStillBirth_durationPregnancyInMonths);
+						pregnancy := AbortionOrStillBorn (kStillBirth_durationPregnancyInMonths, kStillBirth_durationPregnancyInMonths);
 					end;
 				end else
 				begin
@@ -1394,6 +1865,7 @@ try // 6
 				end;
 except // 6
 	on E: Exception do begin
+		writeAndWaitConst (['===> ERROR: exception in the separation loop of a union: ', E.Message]);
 		breakOnFailure;
 	end;
 end;
@@ -1439,6 +1911,7 @@ end;
 		age: FecundAges;
 		initAges: boolean = false;
 		mem_param_currentUnionNumber, indUnion: longint;
+		statusEndDummy: PartnershipStatusesType;
 		label onExit;
 
 	begin {calcCompleteFertilityWoman}
@@ -1569,6 +2042,9 @@ end;}
 					unionStates.Unions [indUnion-1].ages[le_death, man],
 					['union ', indUnion]) then breakOnFailure;
 			end;
+			{the age of the woman at the end of the union, for the check made at the end of
+			 the run. The test of a union with no end is not repeated here.}
+			recordEndOfUnion (ageWomenEndUnion (unionStates.Unions [indUnion-1].ages, statusEndDummy, false));
 		end;
 
 	end; {calcCompleteFertilityWoman}
@@ -1767,6 +2243,19 @@ end;}
 		end;
 	end;
 	
+	const
+		kSurveySeed = 271828;	{the seed of the interview ages when the random sequence is fixed}
+	var
+		gSurveyRandom: TRandomNumberGenerator = nil;
+
+	procedure resetSurveyRandom;
+	begin
+		if (gSurveyRandom <> nil) then begin
+			gSurveyRandom.Destroy;
+			gSurveyRandom := nil;
+		end;
+	end;
+
 	procedure write_INDIVIDUAL_INFO (pDemReg: pStructDemographicRegimeSettings;
 	idWoman: longint;
 	unionStates: TUnionsType;
@@ -1813,7 +2302,6 @@ end;}
 			s, l, n, r, dU, mS, mN, mE, mF: longint;
 			nChildrenAlive: longint = 0;
 			nAbortions: longint = 0;
-			nAbortionsNotWritten: longint = 0;
 			pCurrChild: pInfoChildType;
 
 			procedure valuesNotDefined;
@@ -1851,7 +2339,10 @@ end;}
 			if g_GENPARAM.OUTPUT_INDIVIDUAL_FERTILITY_INFO_EXTENDED.value then begin
 				bWrite(gOutFileIndivFec, [sep, doubleToMinString (unionStates_copy.fecundLife.relativeFecundabilityLevel)]);
 				for i := kMinAgeFert to kMaxAgeFert do
-					bWrite(gOutFileIndivFec, [sep, doubleToMinString (unionStates_copy.fecundLife.levelFecundabilityAge[i])]);
+					if g_GENPARAM.OUTPUT_FERT_SURVEY.value and (i > ageSurvey) then
+						bWrite(gOutFileIndivFec, [sep, kNotDefined])	{an age not reached at the interview}
+					else
+						bWrite(gOutFileIndivFec, [sep, doubleToMinString (unionStates_copy.fecundLife.levelFecundabilityAge[i])]);
 			end;
 
 			for i := 1 to g_GENPARAM.outputs_fmt[res_numUnion].value do
@@ -1878,6 +2369,12 @@ end;}
 
 			pCurrChild := pFirstChild;
 			for i := 1 to g_GENPARAM.outputs_fmt[res_numBirths].value do begin
+				{with the losses left out, they are passed over before the slot is filled. Before, a
+				 loss took a slot and was then skipped, so with one loss before two live births and two
+				 slots the second live birth was missing although it existed.}
+				if g_GENPARAM.OUTPUT_EXCLUDE_ABORTION.value then
+					while (pCurrChild <> nil) and (not pCurrChild^.livingAtBirth) do
+						pCurrChild := pCurrChild^.next;
 				if (pCurrChild <> nil) then begin
 					a := pCurrChild^.ageMotherAtChildbirth;
 					aF := pCurrChild^.ageFatherAtChildbirth;
@@ -1899,81 +2396,93 @@ end;}
 				end else begin
 					valuesNotDefined;
 				end;
-				if (l = 0) and (g_GENPARAM.OUTPUT_EXCLUDE_ABORTION.value) then begin
-					valuesNotDefined;
-					Inc (nAbortionsNotWritten);
-				end else begin
 					bWrite (gOutFileIndivFec, [sep, doubleToMinString (a), sep, s, sep, n, sep, r]);
 					if g_GENPARAM.OUTPUT_INDIVIDUAL_FERTILITY_INFO_EXTENDED.value then begin
 						bWrite (gOutFileIndivFec, [sep, doubleToMinString (aF), sep, dU, sep, mS, sep, mN, sep, mE, sep, mF]);
 					end;
-				end;
-			end;
-			valuesNotDefined;
-			for i := 1 to nAbortionsNotWritten do begin
-				bWrite (gOutFileIndivFec, [sep, doubleToMinString (a), sep, s, sep, n, sep, r]);
-				if g_GENPARAM.OUTPUT_INDIVIDUAL_FERTILITY_INFO_EXTENDED.value then begin
-					bWrite (gOutFileIndivFec, [sep, doubleToMinString (aF), sep, dU, sep, mS, sep, mN, sep, mE, sep, mF]);
-				end;
 			end;
 			cWriteLn(gOutFileIndivFec);
 		end;
 
 		procedure truncateAt (ageTruncate: double; unionStates: TUnionsType);
+		{everything written for a woman of the survey file is
+		 what an interview at ageTruncate would learn. Before, the live births and unions after the
+		 interview were removed, but the losses after it stayed, the births of each union and the
+		 status were those of the whole life, and a union still going on kept the later death of the
+		 partner. It works on the copy of the history made for this file and on the list of children
+		 given to the writer, which is disposed of just after it.}
 		var
 			pCurrChild: pInfoChildType;
-			i: longint;
-            nUnions_truncate, nChildren_truncate: longint;
+			i, nUnions_truncate, nChildren_truncate: longint;
+			ageEnd, partnerOnHerScale: double;
+			statusEnd: PartnershipStatusesType;
 		begin
-		{ TUnionType contains the following fields
-			TUnionsType = class
-			nIndividual: longint;
-			gender: sex;
-			nbUnions: longint;
-			breakdownBySeparation: boolean;
-			nbChildren: longint;
-			fecundLife: FecundLifeType;
-			partnershipStatusAt50: PartnershipStatusesType;
-			Unions: array of UnionAgeDurationsType;
-		}
-            nUnions_truncate := unionStates.nbUnions;
+			{the unions begun by the interview}
+			nUnions_truncate := 0;
 			for i := 1 to unionStates.nbUnions do begin
- 				if unionStates.Unions[i-1].ages[le_union,woman] > ageTruncate then begin
-					nUnions_truncate := i - 1;
-					Break;
-				end; 
-				if unionStates.Unions[i-1].ages[le_endUnion,woman] > ageTruncate then begin
-					unionStates.Unions[i-1].ages[le_endUnion,woman] := kNotDefined;
-					unionStates.Unions[i-1].ages[le_endUnion,man] := kNotDefined;
-					unionStates.Unions[i-1].ages[le_death,woman] := kNotDefined;
-					unionStates.Unions[i-1].ages[le_death,man] := kNotDefined;
-					nUnions_truncate := i;
-					if (i = 1) then
-						unionStates.partnershipStatusAt50 := firstUnion
-					else
-						unionStates.partnershipStatusAt50 := secondUnions;
-					Break;
-				end; 
+				if (unionStates.Unions[i-1].ages[le_union, woman] > ageTruncate) then break;
+				nUnions_truncate := i;
 			end;
-            nChildren_truncate := unionStates.nbChildren;
+			{in those unions, what happens after the interview is not known yet: the separation, her
+			 death, and the death of the partner, which is on his age scale}
+			for i := 1 to nUnions_truncate do
+				with unionStates.Unions[i-1] do begin
+					if (ages[le_endUnion, woman] > ageTruncate) then begin
+						ages[le_endUnion, woman] := kNotDefined;
+						ages[le_endUnion, man] := kNotDefined;
+					end;
+					if (ages[le_death, woman] > ageTruncate) then
+						ages[le_death, woman] := kNotDefined;
+					if (ages[le_death, man] <> kNotDefined) and (ages[le_union, man] <> kNotDefined) then begin
+						partnerOnHerScale := ages[le_death, man] + ages[le_union, woman] - ages[le_union, man];
+						if (partnerOnHerScale > ageTruncate) then
+							ages[le_death, man] := kNotDefined;
+					end;
+				end;
+			unionStates.nbUnions := nUnions_truncate;
+			{the status at the interview (written in the column status50), from the last union begun}
+			if (nUnions_truncate = 0) then
+				unionStates.partnershipStatusAt50 := neverInUnion
+			else begin
+				ageEnd := ageWomenEndUnion (unionStates.Unions[nUnions_truncate - 1].ages, statusEnd);
+				if (ageEnd <> kNotDefined) and (statusEnd in [widow, separated]) then
+					unionStates.partnershipStatusAt50 := statusEnd
+				else if (nUnions_truncate = 1) then
+					unionStates.partnershipStatusAt50 := firstUnion
+				else
+					unionStates.partnershipStatusAt50 := secondUnions;
+			end;
+			{the pregnancies ended by the interview, losses included; one still going on is not known.
+			 The return of ovulation after a birth can come after the interview.}
 			pCurrChild := pFirstChild;
-			for i := 1 to unionStates.nbChildren do begin
-				while (not pCurrChild^.livingAtBirth) do
-					pCurrChild := pCurrChild^.next;
-				
-				if pCurrChild^.ageMotherAtChildbirth > ageTruncate then begin
-					nChildren_truncate := i - 1;
-					if nChildren_truncate = 0 then
-						pFirstChild := nil
-					else
-						pCurrChild^.previous^.next := nil;
-					disposeChild (pCurrChild);
+			while (pCurrChild <> nil) do begin
+				if (pCurrChild^.ageMotherAtChildbirth > ageTruncate) then begin
+					if (pCurrChild = pFirstChild) then pFirstChild := nil;
+					disposeChild (pCurrChild);	{this one and the ones after it}
 					break;
+				end;
+				if (pCurrChild^.monthNewOvulation > ageToLunarMonths (ageTruncate)) then
+					pCurrChild^.monthNewOvulation := kNotDefined;
+				pCurrChild := pCurrChild^.next;
+			end;
+			{the live births, in all and in each union, counted again on what is left}
+			for i := 0 to nUnions_truncate - 1 do
+				unionStates.Unions[i].nBirths := 0;
+			nChildren_truncate := 0;
+			pCurrChild := pFirstChild;
+			while (pCurrChild <> nil) do begin
+				if pCurrChild^.livingAtBirth then begin
+					Inc (nChildren_truncate);
+					i := pCurrChild^.motherUnionNumber;
+					if (i >= 1) and (i <= nUnions_truncate) then
+						Inc (unionStates.Unions[i-1].nBirths);
 				end;
 				pCurrChild := pCurrChild^.next;
 			end;
-            unionStates.nbUnions := nUnions_truncate;
-            unionStates.nbChildren := nChildren_truncate;
+			unionStates.nbChildren := nChildren_truncate;
+			{the age at permanent sterility is known only once reached}
+			if (unionStates.fecundLife.ageSterile > ageTruncate) then
+				unionStates.fecundLife.ageSterile := kNotDefined;
 		end;
 			
 	begin {write_INDIVIDUAL_INFO}
@@ -1981,9 +2490,8 @@ end;}
 			if openFileOut(g_FileName.value + '_INDIVIDUAL_FERTILITY_INFO.CSV', 'INDIVIDUAL_FERTILITY_INFO', gOutFileIndivFec, kAsyncFalse) then
 				writeHeader()
 			else begin
-				writeAndWait('===> ERROR: Problem creating file: ' + gOutFileIndivFec.filenameWithPath);
-				gOutFileIndivFec.Destroy;
-				gOutFileIndivFec := nil;
+				raise EKinFertStop.Create ('the individual fertility file ' + g_FileName.value +
+						'_INDIVIDUAL_FERTILITY_INFO.CSV could not be created');
 			end;
 		end;
 		if gOutFileIndivFec = nil then exit;
@@ -1992,8 +2500,14 @@ end;}
 		// especially useful in case of creating a fertility survey	
 		unionStates.copyMe(unionStates_copy);
 		if g_GENPARAM.OUTPUT_FERT_SURVEY.value then begin
-			// we don't write in multithreading, so we can use the global random generator
-			ageSurvey := gRandomGenerator.alea(
+			if (gSurveyRandom = nil) then begin
+				gSurveyRandom := TRandomNumberGenerator.Create (false);
+				if g_GENPARAM.INIT_RANDOM_NUMBERS.value then
+					gSurveyRandom.initWithSeed (kSurveySeed)
+				else
+					gSurveyRandom.initRandomized ();
+			end;
+			ageSurvey := gSurveyRandom.alea(
 				g_GENPARAM.outputs_fmt[res_fertSurvey_ageMin].value,
 				g_GENPARAM.outputs_fmt[res_fertSurvey_ageMax].value - 0.0000000001);
 			truncateAt (ageSurvey, unionStates_copy);
@@ -2011,16 +2525,28 @@ end;}
 	begin
 		if unionStates.nbUnions = 0 then exit;
 		monthPrev := ageToLunarMonths ( unionStates.Unions [0].ages[le_union, woman] );
-		while ( pChild <> nil ) and ( pChild^.motherUnionNumber = 1 ) and ( pChild^.birthOrder > 0 ) do begin
+		{A pregnancy loss is a record of birth order 0 in the list,
+		 and the loop stopped at the first one: every later interval of the woman was lost, so the
+		 table described the women without a loss better than the others. The table counts the
+		 intervals between the conceptions of live births, as its index (the live birth order)
+		 implies, so a loss is passed over and the time it took stays inside the interval that ends
+		 with the next live birth (confirmed 16 November 2026).}
+		while ( pChild <> nil ) and ( pChild^.motherUnionNumber = 1 ) do begin
+			if ( pChild^.birthOrder <= 0 ) then begin
+				pChild := pChild^.next;
+				continue;
+			end;
 			monthNext := ageToLunarMonths ( pChild^.ageMotherAtChildbirth ) - kLivingBirth_durationPregnancyInMonths;
 			child := pChild^.birthOrder;
 			child := min (kMaxNbChildrenCalc, child); 
 			duration := min (kMaxDurationIntervalsInMonth, monthNext-monthPrev);
 			if checkFalse (chk_conceptionInterval, duration < -2, ['interval ', duration]) then breakOnFailure;
-			intervals_between_conceptions [g_nRuns-1, child-1, kMaxDurationIntervalsInMonth+1] :=
-				intervals_between_conceptions [g_nRuns-1, child-1, kMaxDurationIntervalsInMonth+1] + 1;
-			intervals_between_conceptions [g_nRuns-1, child-1, duration] :=
-				intervals_between_conceptions [g_nRuns-1, child-1, duration] + 1;
+			if duration >= 0 then begin
+				intervals_between_conceptions [g_nRuns-1, child-1, kMaxDurationIntervalsInMonth+1] :=
+					intervals_between_conceptions [g_nRuns-1, child-1, kMaxDurationIntervalsInMonth+1] + 1;
+				intervals_between_conceptions [g_nRuns-1, child-1, duration] :=
+					intervals_between_conceptions [g_nRuns-1, child-1, duration] + 1;
+			end;
 			monthPrev := monthNext;
 			pChild := pChild^.next;
 		end;
@@ -2174,6 +2700,9 @@ type
 
 		{Results}
 		propFinalSeparation: double;
+		{the number of first unions propFinalSeparation is computed from, for the sampling error the
+		 search of the separation risk accepts (goodValueSep)}
+		nFirstUnions: double;
 	end;
 
 	procedure compute_fecGen_tables (
@@ -2561,15 +3090,27 @@ type
 		
 	end;
 
+	function lastStepOfSweep: boolean;
+	begin
+		with g_GENPARAM do
+			result := 	(RP.indAgeUnion >= RUNTIME[nStepsUnion_mean].value) and
+						(RP.indCelibacy >= RUNTIME[nStepsUnion_prop].value) and
+						(RP.indStdCel >= RUNTIME[nStepsUnion_Dev].value) and
+						(RP.indFertControl >= RUNTIME[nStepsContrFert].value) and
+						(RP.indFertSeparation >= RUNTIME[nStepsSeparation].value) and
+						(RP.indFertContrUseAfterUnion >= RUNTIME[nStepsContrUseAfterUnion].value) and
+						(RP.indFertAmeno >= RUNTIME[nStepsAmeno].value);
+	end;
+
 	procedure init_fecGen (
 				randomGenerator: TRandomNumberGenerator;							
 				mute: boolean;
+				collectReportIntervals: boolean;	{whether this pass fills the report table of conception intervals}
 				pDemReg: pStructDemographicRegimeSettings;
 				pData: pComputeGenFertDataGroup;
 				objUnionTable: TUnionTable;
 				objOutputFert: TOutputFertility;
-				var idWoman: longint;
-				const arrayChildren: arrayOfInfoChild);
+				var idWoman: longint);
 	var
 		unionStates: TUnionsType = nil;
 		pChildrenList: pInfoChildType = nil;
@@ -2582,6 +3123,7 @@ type
 		
 		i, j: longint;
 		fem, numFem, nbChildren: longint;
+		womenAtAgeUnion: TWomenByAgeAtUnion;
 			
 		ageAtUnionQ: ageQuinq;
 		duration: longint;
@@ -2629,6 +3171,13 @@ f: TFileType;
 				for j := 0 to 1 do
 					pData^.finalParity [i, ageUnionInt, j] := 0;
 
+		{gOut_intervals_between_conceptions is one table for the run, read by the report.
+		 The calibration passes (the separation search, the PPR passes while the cohorts are
+		 initialised, possibly in several threads at once) used to clear it and add to it as
+		 well, so that two cohorts calibrated together mixed their counts and lost some of them,
+		 and the calibration run at the end of a sweep overwrote the last production table. Only
+		 a production pass, collectReportIntervals true, now clears and fills it.}
+		if collectReportIntervals then
 		for nbChildren := 0 to kMaxNbChildrenCalc-1 do
 			for duration := 0 to kMaxDurationIntervalsInMonth+1 do
 				gOut_intervals_between_conceptions [g_nRuns-1, nbChildren, duration] := 0;
@@ -2642,16 +3191,11 @@ f: TFileType;
 			memoWriteLn (['================ Writing individual Fertility file ... =============='])
 		end;
 	
+		womenByAgeAtUnion (pDemReg, womenAtAgeUnion);
 		for ageUnionInt := kMinAgeFert to kMaxAgeFert do
 		begin
 try // 1
-			if g_GENPARAM.FIXED_FERTILITY.value then
-				if ageUnionInt = g_FIXED_FERTILITY_DATA.ageUnionWoman then
-					numFem := pDemReg^.lp[nWomenPar].value
-				else
-					numFem := 0
-			else
-				numFem := round(pDemReg^.lp[nWomenPar].value * pDemReg^.pCurrUnionInfo^.union_women[ageUnionInt]);
+			numFem := womenAtAgeUnion [ageUnionInt];
 			if not mute then memoWriteLn(['Women aged: ', tab, ageUnionInt, tab, 'number: ', tab, numFem]);
 
 			if numFem > 0 then
@@ -2677,13 +3221,12 @@ try // 2
 										unionStates.fecundLife,
 										objOutputFert,
 										gNilBlock,
-										false,
-										arrayChildren);
+										false);
 {*********************************************************************************************************}
 
 except // 2
 on E: Exception do begin
-myHalt([E.Message])
+raise;	{the exception goes on to the handler of the run, with its class and its message; it was turned into a halt here}
 end;
 end; // try 2
 					if checkFalse (chk_childrenInUnion, nbChildren <> numChildrenInUnion (pChildrenList, 0),
@@ -2714,7 +3257,7 @@ end; // try 2
 
 					incrementPopWomen_Children(unionStates, pData^.childrenAge, pData^.WomenPop, pData^.childrenAgeTot);
 			
-					if g_GENPARAM.FERTILITY.value then
+					if collectReportIntervals and g_GENPARAM.FERTILITY.value then
 						incrementIntervConc (unionStates, pChildrenList, gOut_intervals_between_conceptions);
 								
 					{the 'modern' way to compute propSeparation}
@@ -2733,13 +3276,14 @@ end; // try 2
 			end; {if numFem > 0 then}
 except // 1
 	on E: Exception do begin
-	myHalt([E.Message])
+	raise;
 	end;
 end;
 
 		end; {for ageUnionInt := kMinAgeFert to kMaxAgeFert do}
 
-		if g_GENPARAM.OUTPUT_INDIVIDUAL_FERTILITY_INFO.value and not g_silentMode then begin
+		if g_GENPARAM.OUTPUT_INDIVIDUAL_FERTILITY_INFO.value and not g_silentMode and lastStepOfSweep
+				and gLastCohortOfRun and (gOutFileIndivFec <> nil) then begin
 			filenameWithPath := gPathToResult + g_FileName.value + '_INDIVIDUAL_FERTILITY_INFO.CSV';
 			gOutFileIndivFec.myCloseFile;
 			if (g_GENPARAM.ZIP_INDIVIDUAL.value) then
@@ -2764,15 +3308,19 @@ end;
 		
 		{the 'modern' way to compute propSeparation}
 		pData^.propFinalSeparation := separationFinalProp(objUnionTable);
+		{the first unions, of every age and number of children, in the cell separationFinalProp has
+		 just filled with the sums}
+		pData^.nFirstUnions := objUnionTable.pTableUnions^[1, kMaxAgeUnion+1, kMaxDurationUnion+1, end_allTypes, kMaxNbChildren+1];
 	
 	end; {init_fecGen}
 
+//   The iteration converges within its maximum number of passes and the proportion separated reaches
+//   the target. The case SEP_TARGET on, FORCE_SEP_ITER off behaves as documented
 	procedure findCorrectPropSeparation (
 					randomGenerator: TRandomNumberGenerator;							
 					pDemReg: pStructDemographicRegimeSettings;
 					objUnionTable: TUnionTable;
 					objOutputFert: TOutputFertility;
-					const arrayChildren: arrayOfInfoChild;
 					pData: pComputeGenFertDataGroup);
 	const
 		maxIterationFindSeparation = 20;
@@ -2790,14 +3338,35 @@ end;
 		history: array[convValues, convSteps] of double;
 		temp, prov_freqSeparation, diff_objective_approx, best_prov_freqSeparation, factorConv: double;
 		idWoman: longint;
+		trialOffset: longint;
+		best_result: double;
+		outputFlagChanged: boolean;
+		useStoredSeparation: boolean;
+		sepRandomState: TRandomState;	{the generator before the first trial: every trial starts from it}
+		idWomanStart: longint;
 		
 		function iterValue(): double;
 		var
 			alpha, minv1, minv2, freq, iterValue_result: double;
+			denom: double;
 		begin
 		// objective: pDemReg^.separationInfo.freqSeparation
-			alpha := 	( history[post, nIterSeparation-2] - pDemReg^.separationInfo.freqSeparation ) /
-						( history[post, nIterSeparation-2] - history[post, nIterSeparation-1] );
+			{Two trials can give the same proportion with a finite number of women. The
+			 step is then undefined, and the division raised a floating point error. The last
+			 input is scaled by the ratio of the target to its result instead, or moved half way
+			 to 1 when that result is 0.}
+			denom := history[post, nIterSeparation-2] - history[post, nIterSeparation-1];
+			if denom = 0 then begin
+				if history[post, nIterSeparation-1] > 0 then
+					iterValue_result := history[prior, nIterSeparation-1] * pDemReg^.separationInfo.freqSeparation /
+										history[post, nIterSeparation-1]
+				else
+					iterValue_result := (history[prior, nIterSeparation-1] + 1.0) / 2.0;
+				if (iterValue_result <= 0) or (iterValue_result >= 1) then
+					iterValue_result := ( history[prior, nIterSeparation-2] + history[prior, nIterSeparation-1] ) / 2.0;
+				exit (iterValue_result);
+			end;
+			alpha := 	( history[post, nIterSeparation-2] - pDemReg^.separationInfo.freqSeparation ) / denom;
   
 			if (alpha < 0.01) then alpha := 0.01;
 					
@@ -2812,7 +3381,10 @@ end;
 					minv1 := min(history[prior, nIterSeparation-2], history[prior, nIterSeparation-1]);
 					minv2 := min(history[post, nIterSeparation-2], history[post, nIterSeparation-1]);
 					freq := pDemReg^.separationInfo.freqSeparation;
-					iterValue_result := minv1 * freq / minv2;
+					if minv2 > 0 then
+						iterValue_result := minv1 * freq / minv2
+					else
+						iterValue_result := ( history[prior, nIterSeparation-2] + history[prior, nIterSeparation-1] ) / 2.0;
 				end else begin
 					iterValue_result := ( history[prior, nIterSeparation-2] + history[prior, nIterSeparation-1] ) / 2.0;
 				end;
@@ -2827,11 +3399,25 @@ end;
 			threshold_relative = 0.015;
 		var
 			diff: double;
+			tolerance: double;
 
 		begin
 			diff := abs(calc - target);
-			if	( diff < threshold_absolute ) or
-				( (diff / target) < threshold_relative ) then
+			{THE TOLERANCE OF THE SEARCH. A result was accepted
+			 within 0.003 of the target or within 1.5 % of it, whichever was looser. For a low target the
+			 absolute tolerance was very loose: 0.003 is 30 % of a target of 0.01, so the first guess was
+			 accepted at once in every run, and the cohorts asking for 0.01 got about 0.0083 (49 runs of
+			 23 and 24 November). The absolute tolerance is now the sampling error of the result, the
+			 standard error of a proportion among the first unions of the trial, and 1.5 % of the target
+			 is kept as the lower limit. With about 19,000 first unions: 0.0007 for a target of 0.01
+			 (0.003 before), 0.0022 for 0.10 (0.003), unchanged from 0.30 up, where 1.5 % is the larger.
+			 The old rule is kept when the number of unions is not known.}
+			if (pData^.nFirstUnions > 0) and (target > 0) and (target < 1) then
+				tolerance := sqrt (target * (1.0 - target) / pData^.nFirstUnions)
+			else
+				tolerance := threshold_absolute;
+			tolerance := max (tolerance, threshold_relative * target);
+			if (diff < tolerance) then
 				exit (true);
 			if (iter > maxIterationFindSeparation) then
 				exit (true);
@@ -2841,7 +3427,10 @@ end;
 		label onExit;
 		
 	begin {findCorrectPropSeparation}
+		{a separation risk given in the settings file is used as it is, with no search}
+		if tableOverridden ('SEPARATION_RISK') then exit;
 
+		pDemReg^.separationInfo.freqSeparation_result := kNotDefined;
 		// If there is no separation or everybody separates, no need to search for the right a priori value
 		if (pDemReg^.separationInfo.freqSeparation = 0) or (pDemReg^.separationInfo.freqSeparation = 1) then exit;
 		// We do not try to adjust freqSeparation and treat it as 'apriori' risk
@@ -2850,9 +3439,25 @@ end;
 		nWomen_mem := pDemReg^.lp[nWomenPar].value;
 		pDemReg^.lp[nWomenPar].value := g_GENPARAM.RUNTIME[cmd_numberWomen].value;
 		OUTPUT_INDIVIDUAL_FERTILITY_INFO_mem := g_GENPARAM.OUTPUT_INDIVIDUAL_FERTILITY_INFO.value;
-		g_GENPARAM.OUTPUT_INDIVIDUAL_FERTILITY_INFO.value := FALSE;
+		outputFlagChanged := not g_silentMode;
+		if outputFlagChanged then
+			g_GENPARAM.OUTPUT_INDIVIDUAL_FERTILITY_INFO.value := FALSE;
+		trialOffset := 0;
+		best_result := kNotDefined;
 
 		idWoman := 0;
+		{COMMON RANDOM NUMBERS. Each trial drew new random numbers, so two trials differed by
+		 their adjusted risk and by chance as well, and the search could not tell the two apart. With
+		 the tolerance of the sampling error, a trial that came near the target by chance was accepted,
+		 and the adjusted risk kept gave less than the target on average. Every trial now starts from
+		 the same state of the generator, as in the search of the parity progression ratios: the
+		 result changes with the adjusted risk only, the search settles on the risk that gives the
+		 target with these random numbers, and the women simulated afterwards use new ones.}
+		randomGenerator.getState (sepRandomState);
+		idWomanStart := idWoman;
+		{no trial has been run yet: a result read before the first trial is not defined}
+		pData^.propFinalSeparation := kNotDefined;
+		pData^.nFirstUnions := 0;
 		nIterSeparation := 1;
 		equal_objectif_resultat_separation := FALSE;
 		// very approximate factor for multiplying input level in order to obtain apriori value
@@ -2860,7 +3465,21 @@ end;
 		diff_objective_approx := 1000; // high initial value to get it working
 		prov_freqSeparation := 0.1; // an init value
 		// we monitor the best approximation obtained during the iteration
-		if g_GENPARAM.FORCE_SEP_ITER.value then
+		{FORCE_SEP_ITER is off by default, as FORCE_PPR_TARGET.
+		 An adjusted value read from a settings or cohort file is then applied as it is, so that a
+		 run of the file written by an earlier run reproduces it exactly. The search still runs when
+		 there is no such value (a first run), when the value was not read from a file (found by an
+		 earlier run of this session, or typed in the window: it is then the first guess), and in a
+		 sweep of the separation, where each step has its own target.}
+		useStoredSeparation := (not g_GENPARAM.FORCE_SEP_ITER.value)
+				and (pDemReg^.dp[freqSeparationFirstIteration].value > 0)
+				and pDemReg^.dp[freqSeparationFirstIteration].readInConfigFile
+				and (g_GENPARAM.RUNTIME[nStepsSeparation].value <= 1);
+		if (not g_GENPARAM.FORCE_SEP_ITER.value) and pDemReg^.dp[freqSeparationFirstIteration].readInConfigFile
+				and (pDemReg^.dp[freqSeparationFirstIteration].value > 0) and not useStoredSeparation then
+			memoWriteLn ([pDemReg^.yearOfBirth.value, ': SEPARATION_ADJUSTED is the first guess only: each step of the ',
+					'sweep of the separation searches its own adjusted value']);
+		if not useStoredSeparation then
 			best_prov_freqSeparation := 0
 		else begin
 			best_prov_freqSeparation := pDemReg^.dp[freqSeparationFirstIteration].value;
@@ -2870,7 +3489,7 @@ end;
 			// again
 			pDemReg^.separationInfo.freqSeparation_adjusted := best_prov_freqSeparation;
 			// result value
-			pDemReg^.separationInfo.freqSeparation_result := pData^.propFinalSeparation;
+			pDemReg^.separationInfo.freqSeparation_result := kNotDefined;
 			goto onExit;
 		end;
 		if (pDemReg^.dp[freqSeparationFirstIteration].value > 0) then
@@ -2879,7 +3498,9 @@ end;
 			prov_freqSeparation := pDemReg^.dp[freqSeparationFirstIteration].value;
 			// we try it
 			calcSeparation(prov_freqSeparation, pDemReg^.separationInfo);
-			init_fecGen (randomGenerator, true, pDemReg, pData, objUnionTable, objOutputFert, idWoman, arrayChildren);
+			randomGenerator.setState (sepRandomState);
+			idWoman := idWomanStart;
+			init_fecGen (randomGenerator, true, false, pDemReg, pData, objUnionTable, objOutputFert, idWoman);
 
 			memoWriteLn([pDemReg^.yearOfBirth.value, ': iterating propSeparation: ', nIterSeparation, ' objective: ',
 				pDemReg^.separationInfo.freqSeparation, ' apriori prop: ', prov_freqSeparation, ' (saved) approximation: ', pData^.propFinalSeparation]);
@@ -2895,7 +3516,10 @@ end;
 			history[post, -1] := pData^.propFinalSeparation;
 			history[prior, 0] := min(pDemReg^.dp[freqSeparationFirstIteration].value * factorConv, 0.99);
 			history[post, 0] := min(pData^.propFinalSeparation * factorConv, 0.99);
-			Inc ( nIterSeparation );
+			trialOffset := 1;
+			diff_objective_approx := abs (pData^.propFinalSeparation - pDemReg^.separationInfo.freqSeparation);
+			best_prov_freqSeparation := prov_freqSeparation;
+			best_result := pData^.propFinalSeparation;
 		end else begin
 		// no initial value
 			history[prior, -1] := min(pDemReg^.separationInfo.freqSeparation * factorConv, 0.99);
@@ -2905,15 +3529,22 @@ end;
 		end;
 
 		while ( (prov_freqSeparation > 0) and (prov_freqSeparation < 1) and
-				(equal_objectif_resultat_separation = FALSE) and
-				(g_GENPARAM.fixedParameters[homogeneousSeparation].state.value = FALSE)
+				(equal_objectif_resultat_separation = FALSE)
+				{homogeneous separation no longer stops the search. It only removes the effect of the
+				 children on the risk (endBySeparation); here it prevented every trial, so a target of
+				 0.20 ended with an adjusted value of 0, no separation at all, and a result read from
+				 data no trial had filled.}
 				) do begin
 			prov_freqSeparation := IterValue();
 			calcSeparation(prov_freqSeparation, pDemReg^.separationInfo);
-			init_fecGen (randomGenerator, true, pDemReg, pData, objUnionTable, objOutputFert, idWoman, arrayChildren);
+			randomGenerator.setState (sepRandomState);
+			idWoman := idWomanStart;
+			init_fecGen (randomGenerator, true, false, pDemReg, pData, objUnionTable, objOutputFert, idWoman);
 		
-			memoWriteLn([pDemReg^.yearOfBirth.value, ': iterating propSeparation: ', nIterSeparation, ' objective: ',
-				pDemReg^.separationInfo.freqSeparation, ' apriori prop: ', prov_freqSeparation, ' approximation: ', pData^.propFinalSeparation]);
+			{with the number of first unions of the trial, from which the tolerance is computed}
+			memoWriteLn([pDemReg^.yearOfBirth.value, ': iterating propSeparation: ', nIterSeparation + trialOffset, ' objective: ',
+				pDemReg^.separationInfo.freqSeparation, ' apriori prop: ', prov_freqSeparation, ' approximation: ', pData^.propFinalSeparation,
+				' first unions: ', round (pData^.nFirstUnions)]);
 			
 			history[prior, nIterSeparation] := prov_freqSeparation;
 			history[post, nIterSeparation] := pData^.propFinalSeparation;
@@ -2921,13 +3552,14 @@ end;
 			if (abs (pData^.propFinalSeparation - pDemReg^.separationInfo.freqSeparation) < diff_objective_approx) then begin
 				diff_objective_approx := abs (pData^.propFinalSeparation - pDemReg^.separationInfo.freqSeparation);
 				best_prov_freqSeparation := prov_freqSeparation;
+				best_result := pData^.propFinalSeparation;
 			end;
 			Inc ( nIterSeparation );
 			equal_objectif_resultat_separation :=
 					goodValueSep (
 						pData^.propFinalSeparation,
 						pDemReg^.separationInfo.freqSeparation,
-						nIterSeparation);
+						nIterSeparation + trialOffset);
 		end;
 
 		// Use best value
@@ -2938,9 +3570,11 @@ end;
 		// again
 		pDemReg^.separationInfo.freqSeparation_adjusted := best_prov_freqSeparation;
 		// result value
-		pDemReg^.separationInfo.freqSeparation_result := pData^.propFinalSeparation;
+		if best_result = kNotDefined then
+			best_result := pData^.propFinalSeparation;
+		pDemReg^.separationInfo.freqSeparation_result := best_result;
 		
-		if ( not goodValueSep (pData^.propFinalSeparation, pDemReg^.separationInfo.freqSeparation) ) then
+		if ( not goodValueSep (best_result, pDemReg^.separationInfo.freqSeparation) ) then
 		begin
 			memoWriteLn(['No convergence: objective: ',
 			pDemReg^.separationInfo.freqSeparation, ' apriori prop: ', best_prov_freqSeparation, ' difference: ', diff_objective_approx]);
@@ -2948,17 +3582,19 @@ end;
 
 onExit:		
 		pDemReg^.lp[nWomenPar].value := nWomen_mem;
-		g_GENPARAM.OUTPUT_INDIVIDUAL_FERTILITY_INFO.value := OUTPUT_INDIVIDUAL_FERTILITY_INFO_mem;
+		if outputFlagChanged then
+			g_GENPARAM.OUTPUT_INDIVIDUAL_FERTILITY_INFO.value := OUTPUT_INDIVIDUAL_FERTILITY_INFO_mem;
 	end;  {findCorrectPropSeparation}
 
 		
+//   With a target set, the progression ratios reach it within the stated tolerance, and the reported
+//   adjusted values reproduce the run when fed back as a priori values.
 	procedure computeGenFert (
 					randomGenerator: TRandomNumberGenerator;							
 					pDemReg: pStructDemographicRegimeSettings;
 					objOutputFert: TOutputFertility;
 					objUnionTable: TUnionTable;
 					var idWoman: longint;
-					const arrayChildren: arrayOfInfoChild;
 					isInitFertility: boolean = false);
 	var
 		computeGenFertData: computeGenFertDataGroup;
@@ -2970,34 +3606,389 @@ temp : double;
 		
 	a, b, c: double;
 	CTFR_result: double;
-	useOdds: boolean = false;
 	idWomanTemp: longint = 1;
-	factHighOrder: double;
-	iterFec: longint;
-	targetCTFR, distanceCTFR, bestDistance: double;
+	targetCTFR, distanceCTFR: double;	{the others moved into the two searches}
 	{bestParityNotReached belongs to the pass that was kept. nParityNotReached used to be
 	 cleared once, before the loop over passes, and added to inside it, so the figure the
 	 report printed was the sum over every pass: a cohort that took four passes showed four
 	 times the number of parities, which reads as nonsense beside a maximum of
 	 kMaxNbChildrenCalc + 1, that is 16.}
-	bestIteration, nParityNotReached, bestParityNotReached: longint;
-	bestPPR: array of double;
-	keptDiffers: boolean;
+	collectReportIntervals: boolean;	{the production passes of this call fill the report table}
+	{the search for the adjusted ratios (see THE SEARCH below): one cell per parity adjusted on its
+	 own, and the cell poolFrom for the parities adjusted together}
+	poolFrom, blk, nOutside, passes1, passes2: longint;
+	tgt, r1, r2: array [0..kMaxNbChildrenCalc] of double;
+	startPPR, ppr1, ppr2: array of double;
+	score1, score2, gap1, gap2: double;
+	why, methodUsed: string;
+	randomStateBefore: TRandomState;
+	idWomanBefore: longint;
+	{the table of the first nine ratios printed after the search}
+	poolFromShown: longint;
+	starShown: string;
+
+	{the first parity reached by fewer than kMinWomenOwnPPR women of the simulation just run}
+	function pprPoolFrom: longint;
+	var
+		n: longint;
+	begin
+		result := kMaxNbChildrenCalc;
+		for n := 1 to kMaxNbChildrenCalc do
+			if (pDemReg^.completeFertility [n, everInUnion] < kMinWomenOwnPPR) then
+				exit (n);
+	end;
+
+	{the targets: the ratio asked for at each parity below poolFrom, and the mean ratio of the
+	 ones asked for from poolFrom up, F(m+1)+ / F(m+), with F the proportions reaching each parity}
+	procedure pprTargets (m: longint; out t: array of double);
+	var
+		n: longint;
+		Fn, sumFrom, sumAbove: double;
+	begin
+		for n := 0 to m - 1 do
+			t [n] := pDemReg^.aPrioriPPR.value [n];
+		Fn := 1.0;
+		sumFrom := 0.0;
+		sumAbove := 0.0;
+		for n := 0 to kMaxNbChildren do begin
+			if (n >= m) then sumFrom := sumFrom + Fn;
+			if (n > m) then sumAbove := sumAbove + Fn;
+			if (n < kMaxNbChildren) then Fn := Fn * pDemReg^.aPrioriPPR.value [n];
+		end;
+		if (sumFrom > 0) then t [m] := sumAbove / sumFrom else t [m] := 0.0;
+	end;
+
+	{the same from the simulation: completeFertility [n, everInUnion] is the number of women ever
+	 in union who reached parity n; r receives the ratios, w the women at risk of each}
+	procedure pprResults (m: longint; out r, w: array of double);
+	var
+		n: longint;
+		sumFrom, sumAbove: double;
+	begin
+		for n := 0 to m - 1 do begin
+			w [n] := pDemReg^.completeFertility [n, everInUnion];
+			r [n] := pDemReg^.parityProgressionRatio [n + 1, everInUnion];
+		end;
+		sumFrom := 0.0;
+		sumAbove := 0.0;
+		for n := m to kMaxNbChildren do begin
+			sumFrom := sumFrom + pDemReg^.completeFertility [n, everInUnion];
+			if (n > m) then sumAbove := sumAbove + pDemReg^.completeFertility [n, everInUnion];
+		end;
+		w [m] := sumFrom;
+		if (sumFrom > 0) then r [m] := sumAbove / sumFrom else r [m] := 0.0;
+	end;
+
+	{twice the standard error of a proportion p among n women, and at least kPPRMinTolerance}
+	function pprTolerance (p, n: double): double;
+	begin
+		result := kPPRMinTolerance;
+		if (n > 0) and (p > 0) and (p < 1) then
+			result := max (result, 2.0 * sqrt (p * (1.0 - p) / n));
+	end;
+
+	function strIfPooled (n, m: longint): string;
+	begin
+		if (n = m) then result := ' and above (mean ratio)' else result := '';
+	end;
+
+	function strIfAll (nOut: longint): string;
+	begin
+		if (nOut = 0) then result := 'every parity within its sampling error'
+		else result := IntToStr (nOut) + ' outside (see the warnings above)';
+	end;
+
+	{THE TWO SEARCHES FOR THE ADJUSTED PARITY PROGRESSION RATIOS (17 November 2026), chosen by
+	 PPR_ADJUST_METHOD: 0 searchByTotal, 1 searchByParity (the default), 2 both from the same
+	 starting values, compared on the same random numbers, the better one kept. Each leaves the
+	 adjusted ratios it settles on in aPrioriPPR_adjusted and the tables of its kept pass in place,
+	 and returns the number of passes it made.}
+
+	{BY TOTAL FERTILITY: the search the program used until 17 November 2026, kept as it was, with
+	 the corrections of N7. Each pass multiplies every adjusted ratio by target / simulated (a
+	 parity nobody reached is skipped, and the parities above kMaxNbChildrenCalc take the factor
+	 of the last parity reached); a pass is judged on the cohort total fertility implied by the
+	 simulated ratios, the best pass is kept, and the search stops at a distance of
+	 kPPRTargetTolerance or after kMaxPassesByTotal passes. Each pass draws new random numbers.}
+	procedure searchByTotal (out nPasses: longint);
+	var
+		ind, ind1, iterFec, bestIteration, nParityNotReached, bestParityNotReached: longint;
+		a, b, c, factHighOrder, distanceCTFR, bestDistance: double;
+		useOdds: boolean;
+		bestPPR: array of double;
+		keptDiffers: boolean;
+	begin
+		useOdds := false;
+		bestDistance := kNotDefined;
+		bestIteration := 0;
+		bestParityNotReached := 0;
+		iterFec := 0;
+		SetLength (bestPPR{%H-}, kMaxNbChildren + 1);
+		for iterFec := 1 to kMaxPassesByTotal do begin
+			nParityNotReached := 0;
+			if g_GENPARAM.TALKATIVE.value then
+				memoWriteLn (['Iteration CTFR: ', iterFec, ', cohort: ', pDemReg^.yearOfBirth.value]);
+			factHighOrder := 1.0;	{the factor of the last parity actually reached}
+			for ind := 0 to kMaxNbChildrenCalc do begin
+				c := pDemReg^.aPrioriPPR.value[ind];
+				a := pDemReg^.aPrioriPPR_adjusted.value[ind];
+				// First parityProgressionRatio value is for transition to union, so we add 1 to index
+				b := pDemReg^.parityProgressionRatio[ind+1, everInUnion];
+				ind1 := ind + 1;
+				if g_GENPARAM.TALKATIVE.value then
+					memoWriteLn (['p', ind, '->', ind1, ' Tgt: ', c, ' adj: ', a, ' res: ', b]);
+				if (b <= 0.0) then begin
+					{nobody reached this parity: nothing to learn, so nothing to adjust}
+					Inc (nParityNotReached);
+					continue;
+				end;
+				if (useOdds) then begin
+					if (a >= 1) then a := 0.99999;
+					if (b >= 1) then b := 0.99999;
+					factHighOrder := (c / (1-c)) / (b / (1-b));
+					a := (a / (1-a)) * factHighOrder;
+					a := (a / (1+a));
+				end else begin
+					factHighOrder := c / b;
+					a := a * factHighOrder;
+					if a > 1 then a := 0.99999;
+				end;
+				pDemReg^.aPrioriPPR_adjusted.value[ind] := a;
+			end;
+			// the factor of the last parity that was reached is extended to higher parities
+			for ind := kMaxNbChildrenCalc+1 to kMaxNbChildren do begin
+				a := pDemReg^.aPrioriPPR_adjusted.value[ind];
+				if useOdds then begin
+					a := (a / (1-a)) * factHighOrder;
+					a := (a / (1+a));
+				end else begin
+					a := a * factHighOrder;
+					if a > 1 then a := 1;
+				end;
+				pDemReg^.aPrioriPPR_adjusted.value[ind] := a;
+			end;
+
+			adjustContraception (pDemReg);
+			pDemReg^.DF_apriori := compute_aprioriDF(pDemReg);
+			init_fecGen (randomGenerator, g_silentMode, collectReportIntervals, pDemReg, @computeGenFertData, objUnionTable, objOutputFert, idWomanTemp);
+			compute_fecGen_tables(pDemReg, @computeGenFertData, objUnionTable);
+
+			distanceCTFR := abs (computeTFRfromPPRs (pDemReg^.aPrioriPPR_result) - targetCTFR);
+			if (bestIteration = 0) or (distanceCTFR < bestDistance) then begin
+				bestDistance := distanceCTFR;
+				bestIteration := iterFec;
+				bestParityNotReached := nParityNotReached;
+				for ind := 0 to kMaxNbChildren do
+					bestPPR[ind] := pDemReg^.aPrioriPPR_adjusted.value[ind];
+			end;
+			nPasses := iterFec;
+			if (distanceCTFR <= kPPRTargetTolerance) then break;
+		end; {for iterFec}
+
+		{rebuild from the best pass when the last one was not it}
+		if (bestIteration > 0) then begin
+			keptDiffers := false;
+			for ind := 0 to kMaxNbChildren do
+				if (pDemReg^.aPrioriPPR_adjusted.value[ind] <> bestPPR[ind]) then
+					keptDiffers := true;
+			if keptDiffers then begin
+				for ind := 0 to kMaxNbChildren do
+					pDemReg^.aPrioriPPR_adjusted.value[ind] := bestPPR[ind];
+				adjustContraception (pDemReg);
+				pDemReg^.DF_apriori := compute_aprioriDF(pDemReg);
+				init_fecGen (randomGenerator, g_silentMode, collectReportIntervals, pDemReg, @computeGenFertData, objUnionTable, objOutputFert, idWomanTemp);
+				compute_fecGen_tables(pDemReg, @computeGenFertData, objUnionTable);
+			end;
+			memoWriteLn (['PPR adjustment by total fertility, cohort ', pDemReg^.yearOfBirth.value,
+					': pass ', bestIteration, ' of ', nPasses, ' kept, cohort total fertility ',
+					str_float (bestDistance), ' from the target of ', str_float (targetCTFR),
+					'. Parities skipped for want of anyone reaching them: ', bestParityNotReached]);
+		end;
+		SetLength (bestPPR, 0);
+	end;
+
+	{WHETHER A PARITY IS AT THE BIOLOGICAL LIMIT. Below poolFrom a parity has its own adjusted ratio,
+	 and the test is on that ratio. The
+	 cell poolFrom is the group of every parity from poolFrom up, adjusted together: nobody stops by
+	 choice in that group only when every adjusted ratio from poolFrom to kMaxNbChildren is at the
+	 limit, the range searchByParity updates. The test was on the ratio of poolFrom alone. When the
+	 adjusted ratios of the group differed (supplied with ADJUSTED_PPR, or left by searchByTotal for
+	 PPR_ADJUST_METHOD = 2), the first could be at the limit while the higher ones still made women
+	 stop: pprScore left the group out, the search stopped too early, and reportUnreached said
+	 "nobody stops by choice" when it was not so. In the audit case, the final fertility was 1.81
+	 children per woman instead of 2.74. When the ratios of the group are equal, as they are when
+	 they start equal (the usual case), the result is the same as before.}
+	function pprBlockAtNaturalLimit (blk: longint): boolean;
+	var
+		ind: longint;
+	begin
+		if (blk < poolFrom) then
+			exit (pDemReg^.aPrioriPPR_adjusted.value [blk] >= kPPRNaturalLimit);
+		for ind := poolFrom to kMaxNbChildren do
+			if (pDemReg^.aPrioriPPR_adjusted.value [ind] < kPPRNaturalLimit) then
+				exit (false);
+		result := true;
+	end;
+
+	{the worst gap of the simulated ratios to their targets, in tolerances, from the tables in
+	 place. A parity at the biological limit and still short of its target cannot be brought
+	 nearer, so it is left out: it neither keeps a search going nor chooses a pass. allWithin
+	 says whether every other parity is within its tolerance.}
+	procedure pprScore (const r, w: array of double; out tl: array of double; out sc: double; out allWithin: boolean);
+	var
+		blk: longint;
+	begin
+		sc := 0.0;
+		allWithin := true;
+		for blk := 0 to poolFrom do begin
+			tl [blk] := pprTolerance (tgt [blk], w [blk]);
+			if (w [blk] <= 0) then continue;
+			if (r [blk] < tgt [blk]) and pprBlockAtNaturalLimit (blk) then
+				continue;
+			if (abs (r [blk] - tgt [blk]) > tl [blk]) then allWithin := false;
+			sc := max (sc, abs (r [blk] - tgt [blk]) / tl [blk]);
+		end;
+	end;
+
+	{the cohort simulated again from the adjusted ratios in place, with the random numbers of the
+	 first simulation}
+	procedure simulatePPR;
+	begin
+		adjustContraception (pDemReg);
+		pDemReg^.DF_apriori := compute_aprioriDF(pDemReg);
+		randomGenerator.setState (randomStateBefore);
+		idWomanTemp := idWomanBefore;
+		init_fecGen (randomGenerator, g_silentMode, collectReportIntervals, pDemReg, @computeGenFertData, objUnionTable, objOutputFert, idWomanTemp);
+		compute_fecGen_tables(pDemReg, @computeGenFertData, objUnionTable);
+	end;
+
+	{BY PARITY (see THE SEARCH below for the method)}
+	procedure searchByParity (out nPasses: longint);
+	var
+		ind, iterFec, bestIteration, blk: longint;
+		res, nAtRisk, tol: array [0..kMaxNbChildrenCalc] of double;
+		score, bestScore, factor: double;
+		allWithin: boolean;
+		bestPPR: array of double;
+	begin
+		bestIteration := -1;
+		bestScore := 0.0;
+		SetLength (bestPPR{%H-}, kMaxNbChildren + 1);
+		iterFec := 0;
+		while true do begin
+			{the pass just simulated (iterFec = 0: the first simulation, made before the search)}
+			pprResults (poolFrom, res, nAtRisk);
+			pprScore (res, nAtRisk, tol, score, allWithin);
+			if g_GENPARAM.TALKATIVE.value then
+				for blk := 0 to poolFrom do
+					if (nAtRisk [blk] > 0) then
+						memoWriteLn (['PPR pass ', iterFec, ', parity ', blk, strIfPooled (blk, poolFrom), ': target ', tgt [blk],
+								', adjusted ', pDemReg^.aPrioriPPR_adjusted.value [blk], ', simulated ', res [blk],
+								', women ', round (nAtRisk [blk])]);
+			if (bestIteration < 0) or (score < bestScore) then begin
+				bestScore := score;
+				bestIteration := iterFec;
+				for ind := 0 to kMaxNbChildren do
+					bestPPR [ind] := pDemReg^.aPrioriPPR_adjusted.value [ind];
+			end;
+			if allWithin or (iterFec >= kMaxIterationsPPR) then break;
+
+			{correct the parities outside their tolerance}
+			for blk := 0 to poolFrom do begin
+				if (nAtRisk [blk] <= 0) or (res [blk] <= 0.0) then continue;
+				if (abs (res [blk] - tgt [blk]) <= tol [blk]) then continue;
+				factor := tgt [blk] / res [blk];
+				if (blk < poolFrom) then
+					pDemReg^.aPrioriPPR_adjusted.value [blk] := min (0.99999, pDemReg^.aPrioriPPR_adjusted.value [blk] * factor)
+				else
+					for ind := poolFrom to kMaxNbChildren do
+						pDemReg^.aPrioriPPR_adjusted.value [ind] := min (0.99999, pDemReg^.aPrioriPPR_adjusted.value [ind] * factor);
+			end;
+			Inc (iterFec);
+			simulatePPR;
+		end;
+		nPasses := iterFec;
+		{rebuild from the best pass when the last one was not it: the same random numbers give
+		 exactly the tables of that pass}
+		if (bestIteration <> iterFec) then begin
+			for ind := 0 to kMaxNbChildren do
+				pDemReg^.aPrioriPPR_adjusted.value [ind] := bestPPR [ind];
+			simulatePPR;
+		end;
+		memoWriteLn (['PPR adjustment by parity, cohort ', pDemReg^.yearOfBirth.value, ': pass ', bestIteration, ' of ', nPasses,
+				' kept; parities 0 to ', poolFrom - 1, ' adjusted one by one, ', poolFrom, ' and above together']);
+		SetLength (bestPPR, 0);
+	end;
+
+	{a set of adjusted ratios, simulated with the random numbers of the first simulation and
+	 scored, for the comparison of the two searches}
+	procedure evaluatePPR (const ppr: array of double; out r: array of double; out sc, ctfrGap: double);
+	var
+		ind: longint;
+		w, tl: array [0..kMaxNbChildrenCalc] of double;
+		within: boolean;
+	begin
+		for ind := 0 to kMaxNbChildren do
+			pDemReg^.aPrioriPPR_adjusted.value [ind] := ppr [ind];
+		simulatePPR;
+		pprResults (poolFrom, r, w);
+		pprScore (r, w, tl, sc, within);
+		ctfrGap := abs (computeTFRfromPPRs (pDemReg^.aPrioriPPR_result) - targetCTFR);
+	end;
+
+	{what the kept ratios leave unreached, and why, from the tables in place}
+// >>> Claude 2026-11-18 start  KF-228 CLOSED-HIGH
+	{KF-228, decided on 18 November 2026. Births happen only within a union, so the ratio of parity 0
+	 can be out of reach: with R2-cohorts.txt (cohorts 1968 to 1988) it was in every cohort, for
+	 instance 1958 reached 0.880 for 0.900 asked and 1978 0.826 for 0.858. The targets of the cohort
+	 file are the author's own reading of the data; he lowers them to values the program can reach.
+	 This procedure is what tells him which ones are out of reach.}
+// <<< Claude 2026-11-18 end
+	procedure reportUnreached (out nOut: longint);
+	var
+		blk: longint;
+		r, w: array [0..kMaxNbChildrenCalc] of double;
+		tl: double;
+	begin
+		nOut := 0;
+		pprResults (poolFrom, r, w);
+		for blk := 0 to poolFrom do begin
+			if (w [blk] <= 0) then continue;
+			tl := pprTolerance (tgt [blk], w [blk]);
+			if (abs (r [blk] - tgt [blk]) <= tl) then continue;
+			Inc (nOut);
+			if (r [blk] < tgt [blk]) and pprBlockAtNaturalLimit (blk) then
+				why := ' cannot be reached with these settings: nobody stops by choice and the simulation gives ' +
+						str_float (r [blk]) + '. Check the age at union, the waiting times, sterility, separation and mortality'
+			else
+				why := ' was not reached by the search: the simulation gives ' + str_float (r [blk]) +
+						' with a tolerance of ' + str_float (tl);
+			memoWriteLn (['===> WARNING: cohort ', pDemReg^.yearOfBirth.value, ', parity progression ratio ', blk, strIfPooled (blk, poolFrom),
+					' asked ', str_float (tgt [blk]), why]);
+			reportFailure (chk_fer_pprTarget, ['cohort ', pDemReg^.yearOfBirth.value, ', parity ', blk, strIfPooled (blk, poolFrom),
+					', asked ', tgt [blk], ', simulated ', r [blk], ', adjusted ', pDemReg^.aPrioriPPR_adjusted.value [blk]]);
+		end;
+	end;
+
 
 	begin {computeGenFert}
+	collectReportIntervals := g_GENPARAM.FERTILITY.value and (not isInitFertility) and (not g_silentMode);
 try
 	if not g_GENPARAM.FIXED_FERTILITY.value then
-		findCorrectPropSeparation(randomGenerator, pDemReg, objUnionTable, objOutputFert, arrayChildren, @computeGenFertData);
+		findCorrectPropSeparation(randomGenerator, pDemReg, objUnionTable, objOutputFert, @computeGenFertData);
 except
 	on E: Exception do begin
-	myHalt([E.Message])
+	raise;
 	end;
 end;
+	{the state of the generator before the first simulation, for the search below (3)}
+	randomGenerator.getState (randomStateBefore);
+	idWomanBefore := idWomanTemp;
 try
-		init_fecGen (randomGenerator, g_silentMode, pDemReg, @computeGenFertData, objUnionTable, objOutputFert, idWoman, arrayChildren);
+		init_fecGen (randomGenerator, g_silentMode, collectReportIntervals, pDemReg, @computeGenFertData, objUnionTable, objOutputFert, idWoman);
 except
 	on E: Exception do begin
-	myHalt([E.Message])
+	raise;
 	end;
 end;
 
@@ -3009,138 +4000,99 @@ end;
 		// adjust a priori PPR in order to get them closer to the input values
 		// we do it only in a few passes but do not iterate until converging, like we do for separation risk
 			
-			{**N7 fixed here.** The adjustment nudges the a priori parity progression ratios so
-			 that the ratios the simulation produces come closer to the ones asked for. Three
-			 faults are corrected.
+			{THE SEARCH FOR THE ADJUSTED PARITY PROGRESSION RATIOS. The ratios asked for (aPrioriPPR)
+			 are the targets. The adjusted ratios are the probabilities of going on to the next birth
+			 that the simulation uses; sterility, the end of the union, death and the end of the fertile
+			 ages bring the simulated ratios below them. Two searches are available (PPR_ADJUST_METHOD):
+			 searchByTotal, the one used until 17 November 2026, and searchByParity, described here.
 
-			 (a) A parity no woman reached. b is the ratio the simulation produced, and it is
-			 zero when the parity was never reached, which is the normal state of the higher
-			 parities. The old line replaced that zero by 0.00001, so the factor c / b became c
-			 times one hundred thousand and the clamp turned the adjusted ratio into 0.99999:
-			 the model was told that progression at that parity is all but certain, on the
-			 evidence of nobody. Such a parity is now skipped and its adjusted value left as it
-			 was, since a simulation that reached nobody says nothing about progression from
-			 there.
+			 (1) Parity by parity. The simulated ratio at parity n depends on the adjusted ratios of
+			 parities 0 to n, never on the higher ones, so each pass corrects every parity by the ratio
+			 of its target to its result, and the passes settle the parities from the bottom up. A pass
+			 is judged on every parity, not on the total fertility, where errors of opposite sign
+			 cancelled. A parity within its sampling error (twice the standard error of a proportion
+			 among the women who reached that parity) is left as it is, so the search does not chase
+			 noise. The search stops when every parity is within, or after kMaxIterationsPPR passes, and
+			 the best pass is kept: the one whose worst parity is nearest to its target, in tolerances.
 
-			 (b) The higher parities. The second loop reused whatever factHighOrder the first
-			 loop happened to leave behind, that is the factor of the LAST parity it touched,
-			 reached or not. With (a) in place that would now be the factor of the last parity
-			 that was actually reached, but relying on the leftover value of a loop variable is
-			 what made the fault possible, so the factor is kept explicitly. When no parity at
-			 all was reached the factor is 1, which leaves the higher parities alone.
+			 (2) Pooling. From the first parity reached by fewer than kMinWomenOwnPPR women of the
+			 calibration sample (poolFrom, chosen once, from the first simulation), the parities are too
+			 thinly populated to be adjusted one by one. They are adjusted together, on the mean
+			 progression ratio a(m+) = F(m+1)+ / F(m+), where F(n+) is the number of women who reached
+			 parity n or more (Devolder 2018, equation 5): the target is computed from the ratios asked
+			 for, the result from the simulation, and one factor is applied to every adjusted ratio from
+			 poolFrom up, which keeps the shape of the ratios asked for.
 
-			 (c) No convergence test. The loop ran four times whatever happened, kept the last
-			 iterate whether or not it was the best, and set adjustedValues inside itself, so a
-			 later run took the adjusted values as settled even when the last pass was the worst
-			 of the four. The distance between the cohort total fertility the adjusted ratios
-			 produce and the one asked for is now measured at each pass, the best pass is kept,
-			 and the loop stops as soon as the distance is within kPPRTargetTolerance. If the
-			 best pass is not the last, the tables are rebuilt from it before the routine
-			 returns, so what the run uses is what the report names.
+			 (3) The same random numbers in every pass. The generator is put back to the state it had
+			 before the first simulation, so two passes differ by their parameters and not by chance.
 
-			 The memo line at the end says which pass was kept, how far it landed from the
-			 target, and how many parities were skipped for want of anyone reaching them.}
+			 (4) What cannot be reached is said, whichever search ran. A parity that ends outside its
+			 tolerance while its adjusted ratio is at the biological limit (nobody stops by choice) is
+			 out of reach with these settings: a late age at union, long waiting times, sterility,
+			 separation or mortality. The log and verification.txt say so, parity by parity, and they
+			 also report a parity the search did not bring within its tolerance.
+
+			 With PPR_ADJUST_METHOD = 2 both searches run from the same starting values; the two sets of
+			 adjusted ratios they settle on are then simulated with the same random numbers (those of
+			 the first simulation) and compared parity by parity, and the one whose worst parity is
+			 nearer to its target, in tolerances, is kept. The log gives the comparison.}
 			targetCTFR := computeTFRfromPPRs (pDemReg^.aPrioriPPR);
-			bestDistance := kNotDefined;
-			bestIteration := 0;
-			bestParityNotReached := 0;
-			SetLength (bestPPR{%H-}, kMaxNbChildren + 1);
-			for iterFec := 1 to kMaxIterationsPPR do begin
-				{counted afresh for each pass: each pass asks the same question of the same parities,
-				 and the answer belongs to the pass}
-				nParityNotReached := 0;
-				if g_GENPARAM.TALKATIVE.value then
-					memoWriteLn (['Iteration CTFR: ', iterFec, ', cohort: ', pDemReg^.yearOfBirth.value]);
-				factHighOrder := 1.0;	{the factor of the last parity actually reached}
-				for ind := 0 to kMaxNbChildrenCalc do begin
-					c := pDemReg^.aPrioriPPR.value[ind];
-					a := pDemReg^.aPrioriPPR_adjusted.value[ind];
-					// This are the values computed in a previous step
-					// First parityProgressionRatio value is for transition to union, so we add 1 to index
-					b := pDemReg^.parityProgressionRatio[ind+1, everInUnion];
-
-					ind1 := ind + 1;
-					if g_GENPARAM.TALKATIVE.value then
-						memoWriteLn (['p', ind, '->', ind1, ' Tgt: ', c, ' adj: ', a, ' res: ', b]);
-
-					if (b <= 0.0) then begin
-						{nobody reached this parity: nothing to learn, so nothing to adjust}
-						Inc (nParityNotReached);
-						continue;
-					end;
-
-					if (useOdds) then begin
-						// one option is to use odds in order to limit to [0, 1]
-						// first a sanity check
-						if (a >= 1) then
-							a := 0.99999;
-						if (b >= 1) then
-							b := 0.99999;
-						factHighOrder := (c / (1-c)) / (b / (1-b));
-						a := (a / (1-a)) * factHighOrder;
-						a := (a / (1+a));
-					end else begin
-						// a simpler way of doing it
-						factHighOrder := c / b;
-						a := a * factHighOrder;
-						// sanity check at the end..
-						if a > 1 then a := 0.99999;
-					end;
-
-					pDemReg^.aPrioriPPR_adjusted.value[ind] := a;
+			poolFrom := pprPoolFrom;
+			pprTargets (poolFrom, tgt);
+			passes1 := 0;
+			passes2 := 0;
+			case g_GENPARAM.PPR_ADJUST_METHOD.value of
+				kPPRMethodByTotal: begin
+					searchByTotal (passes1);
+					methodUsed := 'by total fertility';
 				end;
-				// the factor of the last parity that was reached is extended to higher parities
-				for ind := kMaxNbChildrenCalc+1 to kMaxNbChildren do begin
-					c := pDemReg^.aPrioriPPR.value[ind];
-					a := pDemReg^.aPrioriPPR_adjusted.value[ind];
-					if useOdds then begin
-						a := (a / (1-a)) * factHighOrder;
-						a := (a / (1+a));
-					end else begin
-						a := a * factHighOrder;
-						if a > 1 then a := 1;
-					end;
-					pDemReg^.aPrioriPPR_adjusted.value[ind] := a;
-				end;
-
-				adjustContraception (pDemReg);
-				pDemReg^.DF_apriori := compute_aprioriDF(pDemReg);
-				init_fecGen (randomGenerator, g_silentMode, pDemReg, @computeGenFertData, objUnionTable, objOutputFert, idWomanTemp, arrayChildren);
-				compute_fecGen_tables(pDemReg, @computeGenFertData, objUnionTable);
-
-				{how far this pass landed from the target, and keep it if it is the best so far}
-				distanceCTFR := abs (computeTFRfromPPRs (pDemReg^.aPrioriPPR_result) - targetCTFR);
-				if (bestIteration = 0) or (distanceCTFR < bestDistance) then begin
-					bestDistance := distanceCTFR;
-					bestIteration := iterFec;
-					bestParityNotReached := nParityNotReached;
+				kPPRMethodBoth: begin
+					SetLength (startPPR{%H-}, kMaxNbChildren + 1);
+					SetLength (ppr1{%H-}, kMaxNbChildren + 1);
+					SetLength (ppr2{%H-}, kMaxNbChildren + 1);
 					for ind := 0 to kMaxNbChildren do
-						bestPPR[ind] := pDemReg^.aPrioriPPR_adjusted.value[ind];
-				end;
-				if (distanceCTFR <= kPPRTargetTolerance) then break;
- 			end; {for iterFec}
-
-			{rebuild from the best pass when the last one was not it}
-			if (bestIteration > 0) then begin
-				keptDiffers := false;
-				for ind := 0 to kMaxNbChildren do
-					if (pDemReg^.aPrioriPPR_adjusted.value[ind] <> bestPPR[ind]) then
-						keptDiffers := true;
-				if keptDiffers then begin
+						startPPR [ind] := pDemReg^.aPrioriPPR_adjusted.value [ind];
+					searchByTotal (passes1);
 					for ind := 0 to kMaxNbChildren do
-						pDemReg^.aPrioriPPR_adjusted.value[ind] := bestPPR[ind];
-					adjustContraception (pDemReg);
-					pDemReg^.DF_apriori := compute_aprioriDF(pDemReg);
-					init_fecGen (randomGenerator, g_silentMode, pDemReg, @computeGenFertData, objUnionTable, objOutputFert, idWomanTemp, arrayChildren);
-					compute_fecGen_tables(pDemReg, @computeGenFertData, objUnionTable);
+						ppr1 [ind] := pDemReg^.aPrioriPPR_adjusted.value [ind];
+					{back to the start: the starting ratios and the tables of the first simulation}
+					for ind := 0 to kMaxNbChildren do
+						pDemReg^.aPrioriPPR_adjusted.value [ind] := startPPR [ind];
+					simulatePPR;
+					searchByParity (passes2);
+					for ind := 0 to kMaxNbChildren do
+						ppr2 [ind] := pDemReg^.aPrioriPPR_adjusted.value [ind];
+					evaluatePPR (ppr1, r1, score1, gap1);
+					evaluatePPR (ppr2, r2, score2, gap2);
+					memoWriteLn (['PPR searches compared, cohort ', pDemReg^.yearOfBirth.value,
+							', on the same random numbers. By total fertility: ', passes1, ' passes, worst parity ',
+							str_float (score1), ' tolerances from its target, total fertility ', str_float (gap1),
+							' from the target. By parity: ', passes2, ' passes, worst parity ', str_float (score2),
+							' tolerances, total fertility ', str_float (gap2), '.']);
+					for blk := 0 to poolFrom do
+						memoWriteLn (['   parity ', blk, strIfPooled (blk, poolFrom), ': target ', str_float (tgt [blk]),
+								', by total fertility ', str_float (r1 [blk]), ' (adjusted ', str_float (ppr1 [blk]),
+								'), by parity ', str_float (r2 [blk]), ' (adjusted ', str_float (ppr2 [blk]), ')']);
+					{the tables in place are those of ppr2, evaluated last}
+					if (score1 < score2) then begin
+						evaluatePPR (ppr1, r1, score1, gap1);
+						methodUsed := 'by total fertility, the better of the two';
+					end else
+						methodUsed := 'by parity, the better of the two';
+					SetLength (startPPR, 0);
+					SetLength (ppr1, 0);
+					SetLength (ppr2, 0);
 				end;
-				pDemReg^.adjustedValues := true;
-				memoWriteLn (['PPR adjustment, cohort ', pDemReg^.yearOfBirth.value,
-						': pass ', bestIteration, ' of ', iterFec, ' kept, cohort total fertility ',
-						str_float (bestDistance), ' from the target of ', str_float (targetCTFR),
-						'. Parities skipped for want of anyone reaching them: ', bestParityNotReached]);
+				else begin
+					searchByParity (passes2);
+					methodUsed := 'by parity';
+				end;
 			end;
-			SetLength (bestPPR, 0);
+			pDemReg^.adjustedValues := true;
+			reportUnreached (nOutside);
+			distanceCTFR := abs (computeTFRfromPPRs (pDemReg^.aPrioriPPR_result) - targetCTFR);
+			memoWriteLn (['PPR adjustment, cohort ', pDemReg^.yearOfBirth.value, ': ratios kept ', methodUsed, '; ',
+					strIfAll (nOutside), '; cohort total fertility ', str_float (distanceCTFR), ' from the target of ', str_float (targetCTFR)]);
  
  			pDemReg^.CTFR.value := computeTFRfromPPRs (pDemReg^.aPrioriPPR);
  			pDemReg^.CTFR_adjusted.value := computeTFRfromPPRs (pDemReg^.aPrioriPPR_adjusted);
@@ -3159,6 +4111,26 @@ end;
   					memoWriteLn (['p', ind, '->', ind1, ' Tgt: ', c, ' adj: ', a, ' res: ', b]);
   			end;
   			memoWriteLn (['Iterated CTFR value for cohort: ', pDemReg^.yearOfBirth.value, ', CTFR tgt: ', pDemReg^.CTFR.value, ' adj: ', pDemReg^.CTFR_adjusted.value, ' res: ', CTFR_result]);
+			{the first nine parity progression ratios of women ever in union: asked for, given to the
+			 simulation at the end of the search, and obtained from it, with the number of women at the
+			 parity the ratio starts from and the sampling tolerance the search worked to. The parities
+			 from poolFrom up, marked with a star, were adjusted together on their mean ratio, so it is
+			 that mean and not each ratio that is expected to come back.}
+			poolFromShown := pprPoolFrom;
+			memoWriteLn (['Parity progression ratios of cohort ', pDemReg^.yearOfBirth.value, ', women ever in union:']);
+			memoWriteLn (['  parity      asked  adjusted  simulated  difference  women  tolerance']);
+			for ind := 0 to min (8, kMaxNbChildrenCalc - 1) do begin
+				c := pDemReg^.aPrioriPPR.value[ind];
+				a := pDemReg^.aPrioriPPR_adjusted.value[ind];
+				b := pDemReg^.parityProgressionRatio[ind+1, everInUnion];
+				if (ind >= poolFromShown) then starShown := '*' else starShown := ' ';
+				memoWriteLn ([Format ('  %d -> %d%s %9.4f %9.4f %10.4f %11s %6d %10.4f',
+						[ind, ind + 1, starShown, c, a, b, FormatFloat ('+0.0000;-0.0000;0.0000', b - c), pDemReg^.completeFertility [ind, everInUnion],
+						 pprTolerance (c, pDemReg^.completeFertility [ind, everInUnion])])]);
+			end;
+			if (poolFromShown <= 8) then
+				memoWriteLn (['  * adjusted together from parity ', poolFromShown, ' up, on their mean ratio (fewer than ',
+						kMinWomenOwnPPR, ' women at the parity)']);
 		end;
 		
 		if g_GENPARAM.FERTILITY.value and not g_silentMode then
@@ -3189,12 +4161,17 @@ end;
 				pDemReg^.distribStableFert^[ageWomen] := Total_NetFertility * exp(-pDemReg^.r * (ageWomen + 0.5));
 				sum := sum + pDemReg^.distribStableFert^[ageWomen];
 			end;
-		pDemReg^.distribStableFert^[kMinAgeFert] := pDemReg^.distribStableFert^[kMinAgeFert] / sum;
-		for ageWomen := kMinAgeFert + 1 to kMaxAgeFert do begin
-			pDemReg^.distribStableFert^[ageWomen] := pDemReg^.distribStableFert^[ageWomen - 1] + pDemReg^.distribStableFert^[ageWomen] / sum;
-		end;
-		{sum: rapport de masculinité à la naissance}
-		sum := 1.0 / sum;
+		if (sum > 0) then begin
+			pDemReg^.distribStableFert^[kMinAgeFert] := pDemReg^.distribStableFert^[kMinAgeFert] / sum;
+			for ageWomen := kMinAgeFert + 1 to kMaxAgeFert do begin
+				pDemReg^.distribStableFert^[ageWomen] := pDemReg^.distribStableFert^[ageWomen - 1] + pDemReg^.distribStableFert^[ageWomen] / sum;
+			end;
+		end else
+			writeAndWaitConst (['===> ERROR: cohort ', pDemReg^.yearOfBirth.value,
+					': no birth at any age, so the stable age distribution of mothers cannot be computed']);
+		{sum: sex ratio at birth}
+		if (sum > 0) then
+			sum := 1.0 / sum;
 
 		pDemReg^.distribStableFert^[kMaxAgeFert] := 1.0;
 		
@@ -3214,7 +4191,6 @@ end;
 								objUnionTable: TUnionTable;
 								computeDemReg: boolean;
 								var idWoman: longint;
-								const arrayChildren: arrayOfInfoChild;
 								isInitFertility: boolean = false);
 	begin
 try
@@ -3225,13 +4201,13 @@ try
 
 		pDemReg^.DF_apriori := compute_aprioriDF(pDemReg);
 		if computeDemReg then begin
-			computeGenFert(randomGenerator, pDemReg, objOutputFert, objUnionTable, idWoman, arrayChildren, isInitFertility);
+			computeGenFert(randomGenerator, pDemReg, objOutputFert, objUnionTable, idWoman, isInitFertility);
 			calcGrowthRate (pDemReg, objUnionTable);
 		end;
 		
 except
 	on E: Exception do begin
-	myHalt([E.Message])
+	raise;
 	end;
 end;
 	end;

@@ -373,8 +373,8 @@ object ConfigForm: TConfigForm
           Left = 8
           Height = 16
           Top = 8
-          Width = 34
-          Caption = 'Alpha'
+          Width = 90
+          Caption = 'Alpha (first, last)'
           ParentColor = False
         end
         object AmenoBeta: TLabel
@@ -386,18 +386,29 @@ object ConfigForm: TConfigForm
           ParentColor = False
         end
         object AMENO_ALPHA: TEdit
-          Left = 154
+          Left = 110
           Height = 21
           Top = 2
-          Width = 80
+          Width = 62
           TabOrder = 0
           Text = 'AMENO_ALPHA'
         end
+        object AMENO_ALPHA_HIGH: TEdit
+          Left = 176
+          Height = 21
+          Hint = 'Value of alpha at the last step of NSteps (the first is the box on the left)'
+          Top = 2
+          Width = 62
+          ParentShowHint = False
+          ShowHint = True
+          TabOrder = 2
+          Text = 'AMENO_ALPHA_HIGH'
+        end
         object AMENO_BETA: TEdit
-          Left = 154
+          Left = 110
           Height = 21
           Top = 27
-          Width = 80
+          Width = 62
           TabOrder = 1
           Text = 'AMENO_BETA'
         end
@@ -829,6 +840,24 @@ object ConfigForm: TConfigForm
       Text = 'NEGO'
       OnMouseEnter = myFocusHandler
     end
+    object nWomenLab: TLabel
+      Left = 560
+      Height = 16
+      Top = 13
+      Width = 250
+      Caption = 'Number of women in the fertility model:'
+      ParentColor = False
+    end
+    object NWOMEN: TEdit
+      Left = 820
+      Height = 21
+      Top = 9
+      Width = 56
+      ParentShowHint = False
+      TabOrder = 7
+      Text = 'NWOMEN'
+      OnMouseEnter = myFocusHandler
+    end
     object ReadCohortFile: TButton
       Left = 987
       Height = 25
@@ -838,7 +867,7 @@ object ConfigForm: TConfigForm
       Caption = 'Read Cohorts'
       ParentShowHint = False
       ShowHint = True
-      TabOrder = 7
+      TabOrder = 8
       OnClick = ReadCohortFileClick
     end
     object CohortsFilename: TLabel
@@ -859,7 +888,7 @@ object ConfigForm: TConfigForm
       ClientWidth = 175
       ParentBackground = False
       ParentColor = False
-      TabOrder = 8
+      TabOrder = 9
       object PropWomenLab: TLabel
         Left = 8
         Height = 16
@@ -886,7 +915,7 @@ object ConfigForm: TConfigForm
       Caption = 'Create cohort file'
       ParentShowHint = False
       ShowHint = True
-      TabOrder = 9
+      TabOrder = 10
       OnClick = CreateCohortFileClick
     end
     object DUMPALLCOHORTS: TCheckBox
@@ -895,7 +924,7 @@ object ConfigForm: TConfigForm
       Top = 304
       Width = 173
       Caption = 'Write complete cohort file'
-      TabOrder = 10
+      TabOrder = 11
     end
     object DETAILED_COHORT_DATA: TCheckBox
       Left = 944
@@ -903,7 +932,7 @@ object ConfigForm: TConfigForm
       Top = 328
       Width = 174
       Caption = 'Write detailed cohort data'
-      TabOrder = 11
+      TabOrder = 12
     end
   end
   object ModelTypeGroup: TGroupBox
@@ -1028,34 +1057,6 @@ object ConfigForm: TConfigForm
       Width = 192
       TabOrder = 1
       Text = 'FILENAME'
-    end
-    object BOOTSTRAP_NRUNS: TEdit
-      Left = 176
-      Height = 21
-      Top = 58
-      Width = 80
-      TabOrder = 2
-      Text = 'BOOTSTRAP_NRUNS'
-      Visible = False
-    end
-    object Boostrapping: TLabel
-      Left = 8
-      Height = 16
-      Top = 61
-      Width = 186
-      Caption = 'Bootstrapping                            '
-      ParentColor = False
-      Transparent = False
-      Visible = False
-    end
-    object OUTPUT_BOOTSTRAP_MULTIPLE_INDIV_FILES: TCheckBox
-      Left = 272
-      Height = 18
-      Top = 61
-      Width = 82
-      Caption = 'Mult. files'
-      TabOrder = 3
-      Visible = False
     end
   end
   object EducationGB: TGroupBox

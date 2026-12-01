@@ -1,0 +1,24 @@
+*************************************************************************
+* Supervisory file written by KinFert for the run KDS_1867, cohort of egos 1867
+* on 2026-11-30. Rates of the run (stable population): see run_socsim.R.
+*************************************************************************
+segments  1
+input_file presim
+
+random_father 1
+marriage_after_childbirth 0
+marriage_eval distribution
+marriage_queues 1
+* no heterogeneity
+hetfert 0
+* no minimum birth interval
+bint 0
+* proportion of boys at birth, as in KinFert
+proportion_male 0.512
+
+* 300 years, for complete kinship networks
+duration 3600
+include rates/fert
+include rates/marriage
+include rates/mort
+run

@@ -1,5 +1,17 @@
 {$WARN 4048 off : Type size mismatch, possible loss of data / range check error}
 {$I Defines.pas}
+// ==> Claude level 8  KF-141 DECISION-LOW
+//   KF-141: TimeProfile.pas is dead; decide whether Profiler.pas ships
+//   15 November 2026: TimeProfile.pas is no longer in the project; the question left is
+//   Profiler.pas.
+//   TimeProfile.pas removed 8 November (moved to _to_delete/claude-work-20261107/pre-1108/). Whether
+//   Profiler.pas ships is still yours (part B).
+//   Nothing includes TimeProfile.pas, and the two names it calls do not exist in Profiler.pas, so it
+//   could not compile if used: delete it. In Profiler.pas a dangling else makes the setLevel
+//   argument inoperative and can reset the depth to zero, and timeProfile_end_proc indexes the array
+//   with the -1 that posInsideProfile returns on a miss. Both inert (VerboseProfiler is undefined).
+//   Decide whether Profiler.pas and its forty call sites ship.
+// <== Claude end
 unit Profiler;
 
 interface
@@ -143,6 +155,13 @@ var
 		LeaveCriticalSection (gVP_CriticalSection);
 	end;
 	
+//   DECISION-LOW
+//   TimeProfile.pas is dead; decide whether Profiler.pas ships
+//   Nothing includes TimeProfile.pas, and the two names it calls do not exist in Profiler.pas, so
+//   it could not compile if used: delete it. In Profiler.pas a dangling else makes the setLevel
+//   argument inoperative and can reset the depth to zero, and timeProfile_end_proc indexes the
+//   array with the -1 that posInsideProfile returns on a miss. Both inert (VerboseProfiler is
+//   undefined). Decide whether Profiler.pas and its forty call sites ship.
  	procedure timeProfile_end_proc(procName: string);
 	var
 		pos: longint;

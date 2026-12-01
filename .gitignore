@@ -47,6 +47,10 @@ heapTrace.log
 /KinFert
 /KinFert.exe
 /KinFert.app/
+# kinfertcli, the program without windows, and its build folder (19 November 2026)
+/kinfertcli
+/kinfertcli.exe
+lib-cli/
 
 # --- The instructions file for Claude -------------------------
 # It stays in the project root, where the tool reads it, and out of
@@ -60,7 +64,7 @@ AGENTS.md
 # handover and state notes, the audits and the annexes on the mother
 # algorithms. KinFert has not been released before and these describe
 # work in progress rather than the program, so they stay private. What
-# ships is docs/KinFert-Manual.md and docs/KinFert-Verification-Plan.md.
+# ships is docs/KinFert-Manual.md; the working list is docs-private/KinFert-Checklist.md.
 docs-private/
 
 # --- Machine-specific config (absolute paths / email) --------
@@ -93,3 +97,53 @@ chatgpt/
 # The packaged binaries for a GitHub release. Built from the
 # tagged commit and attached there, never committed.
 release/
+
+# --- Regression runner (tools/regression.py): copies and build output
+tools/runner/src/
+tools/runner/lib/
+tools/runner/KinFertRun
+tools/runner/KinFertRun.exe
+tools/runner/build.log
+tools/runner/*.res
+
+# >>> Claude 2026-11-20 start  R scripts (R/)
+# R session files and the tables the scripts save; the runs themselves stay outside the repository
+.Rhistory
+.RData
+.Rproj.user/
+*.rds
+*.Rdat
+# <<< Claude 2026-11-20 end
+
+# >>> Claude 2026-11-22 start
+# the audit files written by ChatGPT (findings, evidence archives and their checksums), kept locally only
+chatgpt/
+# <<< Claude 2026-11-22 end
+
+# >>> Claude 2026-11-23 start
+# Python caches, made when a script of tools is imported
+__pycache__/
+# <<< Claude 2026-11-23 end
+
+# >>> Claude 2026-11-30 start  applications of KinFert kept out of the repository
+# The repository holds the program (source, build files, tools) and its documentation only.
+# Studies made with KinFert, their data and Daniel's older analysis code stay local.
+data/
+simulxcode before Claude/
+R/legacy/
+R/examples/05_inheritance_rules.R
+R/examples/06_annex_inputs.R
+# the wealth-by-age curve of the inheritance papers, and the tables made for the older plot scripts
+R/ageNetWealth.R
+R/kinfert_legacy_tables.R
+R/examples/04_compare_versions.R
+# uses the legacy tables and paths of Daniel's computer; can return once its paths are general
+R/examples/03_coherence.R
+# <<< Claude 2026-11-30 end
+
+# >>> Claude 2026-12-01 start  results of the runs of model-comparison/
+# The folder keeps the settings files and scripts; the runs write their results next to them.
+model-comparison/*_results/
+model-comparison/*.pdf
+model-comparison/.Rhistory
+# <<< Claude 2026-12-01 end

@@ -13,18 +13,33 @@ uses
     {$IFDEF VerboseProfiler}, Profiler{$ENDIF}
     ;
 
-	procedure CreateArrayChildren(var arrayChildren: arrayOfInfoChild);
-	procedure DestroyArrayChildren(var arrayChildren: arrayOfInfoChild);
-
-	procedure newChild (var pChild: pInfoChildType; const arrayChildren: arrayOfInfoChild = pInfoChildType(nil));
+	procedure newChild (var pChild: pInfoChildType);
 	function duplicateChildrenList (pChild: pInfoChildType): pInfoChildType;
-	function duplicateChildrenList_AC (pChild: pInfoChildType; var arrayChildren: arrayOfInfoChild): pInfoChildType;
     procedure disposeChild ( var pChild: pInfoChildType );
 	function childInfoSizeOf (pChild: pInfoChildType): longint;
 	procedure initFertilityModel;
 
 	procedure initialSetFixedParameters;
 	procedure initFixedParameters();
+	
+	{A biological table given in a settings file (one written with DUMPALL and then
+	 edited, for instance) replaces the table the program builds, but only when it differs from
+	 what the options of the same file build: an unedited DUMPALL file therefore changes nothing.
+	 The tables kept are applied after the program has built its own, at every run, until another
+	 settings file is read or the defaults are restored.}
+	function overridableTableIndex (const name: string): longint;
+	function informationTableIndex (const name: string): longint;
+	function isRegimeTable (ind: longint): boolean;
+	function tableValuesValid (ind, firstIndex: longint; const values: array of double; out why: string): boolean;
+	function tableDiffersFromBuilt (ind, firstIndex: longint; const values: array of double;
+			p: pStructDemographicRegimeSettings): boolean;
+	procedure clearTableOverrides;
+	procedure addTableOverride (ind, firstIndex: longint; const values: array of double);
+	procedure applyGlobalTableOverrides;
+	procedure applyRegimeTableOverrides (p: pStructDemographicRegimeSettings);
+	procedure reportTableOverrides;
+	function tableOverridden (const name: string): boolean;
+	// end settings file tables
 	procedure info_FixParameter ();
 	procedure fixParameter (kind: fixedParameterKind; value: double);
 
@@ -110,11 +125,13 @@ const
 	var
 		day: shortint;
 	begin
+{$push}{$warn 6018 off}	{the branch for 13 lunar months cannot be reached while kNbLunarMonths is 12; it is kept for that setting}
 		if kNbLunarMonths = 13 then {%H-}begin
 			day := trunc (randomGenerator.alea (1, 28.99999999999));
 			result := 1 + trunc (((lunarMonth - 1) * 28.07692308 + day) / 30.5);
 		end else
 			result := lunarMonth;
+{$pop}
 	end;
 	
 	procedure initStandardAmenorrhea (p: pStructDemographicRegimeSettings);
@@ -124,6 +141,11 @@ const
 		p^.dp[amenorrhea_beta].value := 1.0;
 	end;
 	
+// ==> Claude level 5  KF-073 CHECK-HIGH
+//   KF-073: Amenorrhoea and the birth interval
+//   The mean interval between births, decomposed into amenorrhoea, waiting time and gestation, must
+//   add to the observed interval.
+// <== Claude end
 	procedure init_temporary_sterility (p: pStructDemographicRegimeSettings; alpha, beta: double);
 	{Lesthaeghe-Page}
 	var
@@ -171,11 +193,12 @@ const
 		end;
 	end;
 	
+	function gammaP (a, x: double): double; forward;	{below, with the Erlang waiting time}
+
 	procedure init_waiting_time_distribution_Poisson (maxDuration: longint; var arrayDurationAcc: array of double; mean, propContraception: double);
 	var
 		i: longint;
-		last, temp: double;
-		fact: double;
+		last: double;
 		mean_check: double;
 	begin
 		if (mean = 0.0) or (propContraception = 0) then
@@ -189,20 +212,27 @@ const
 				
 			{On calcule au premier jour de chaque année}
 			last := 0.0;
-			fact := 1.0;
-			mean_check := 0.0;
+			{P(X <= i) for a Poisson variate of mean m is Q(i + 1, m) = 1 - P(i + 1, m), the
+			 complement of the regularised incomplete gamma that the Erlang waiting time below already
+			 uses, which is computed in logarithms. The terms exp(-m) m^i / i! were computed directly,
+			 and the factorial overflows at i = 171: with a mean of 2 or 4 years, every cell from
+			 month 184 or 224 to the end held NaN, and forcing the last cell to 1 did not repair them.}
 			mean := mean * kNbLunarMonths;
 			for i := 0 to maxDuration do
-			begin
-				if i > 0 then
-					fact := fact * i;
-				temp := exp ( -mean ) * power (mean, i ) / fact;
-				mean_check := mean_check + i * temp;
-				arrayDurationAcc [i] := temp + last;
+				arrayDurationAcc [i] := 1.0 - gammaP (i + 1, mean);
+			{the last cell is set to 1 before the mean is
+			 checked, so that the check reads the array the callers receive. It was set after: the
+			 probability beyond the end of the array was left out of the check, which reported 7.92
+			 years for a mean of 8 years asked in a table of 120 months, a failure of the check only,
+			 while the array delivered 7.997. The array itself is unchanged.}
+			arrayDurationAcc [maxDuration] := 1.0;
+			{the mean the array delivers, in years, against the mean asked for, as for the Erlang}
+			mean_check := 0.0;
+			for i := 0 to maxDuration do begin
+				mean_check := mean_check + i * (arrayDurationAcc [i] - last);
 				last := arrayDurationAcc [i];
 			end;
-			mean_check := ( mean_check / arrayDurationAcc [maxDuration] ) / kNbLunarMonths;
-			arrayDurationAcc [maxDuration] := 1.0;			
+			checkValue (chk_fer_waitingTimeMean, mean_check / kNbLunarMonths, mean / kNbLunarMonths, kWaitingTimeMeanTolerance);
 		end;
 	end;
 	
@@ -347,6 +377,9 @@ const
 			k := mean * kNbLunarMonths * lambda;
 			for i := 0 to maxDuration do
 				arrayDurationAcc [i] := gammaP (k, lambda * (i + 0.5));
+			{the last cell set to 1 before the check, as in the Poisson version above, so that
+			 the check reads the array the callers receive}
+			arrayDurationAcc [maxDuration] := 1.0;
 
 			{the mean the array actually delivers, in years, read against the mean asked for}
 			mean_check := 0.0;
@@ -358,7 +391,6 @@ const
 			mean_check := mean_check / kNbLunarMonths;
 			checkValue (chk_fer_waitingTimeMean, mean_check, mean, kWaitingTimeMeanTolerance);
 
-			arrayDurationAcc [maxDuration] := 1.0;
 		end;
 	end;
 	
@@ -368,7 +400,6 @@ const
 			var arrayDurationAcc: array of double;
 			mean, propContraception: double;
 			lambda_erlang: double = 1);
-	{the two local variables of the earlier function, ind and median, were never used}
 	begin
 		if ( g_GENPARAM.fixedParameters [waitingTimeErlangPoisson].state.value = true ) then
 			init_waiting_time_distribution_Erlang (maxDuration, arrayDurationAcc, mean, propContraception, lambda_erlang)
@@ -599,7 +630,7 @@ const
 		gDistrib_fecundability [kMaxDistribFecundability] :=
 				power (p, gFecundability_alpha - 1.0) *
 				power (1.0 - p, gFecundability_beta - 1.0);
-		tot := tot + gDistrib_fecundability [kMaxDistribFecundability-1];
+		tot := tot + gDistrib_fecundability [kMaxDistribFecundability];
 		
 		for i := 0 to kMaxDistribFecundability do
 			gDistrib_fecundability [i] := gDistrib_fecundability [i] / tot;
@@ -719,6 +750,13 @@ const
 		initFecundability ();
 	end;
 	
+// ==> Claude level 5  KF-071 CHECK-HIGH
+//   KF-071: Leridon's Table I
+//   Women starting exposure at exact age 30: 75.4 per cent conceive within 12 months, 66.0 at 35,
+//   44.3 at 40; within four years 90.7, 83.9, 63.7. Median age at onset of sterility 44.7. Tolerance
+//   one percentage point. If the model is too fecund, switch to the underlying N(0.2133, 0.1350)
+//   noted at the call site.
+// <== Claude end
 	procedure initFertilityModel;
 		var
 			ageWomen: FecundAges;
@@ -839,7 +877,9 @@ const
 		 exponential rise after 38 (0.315 against 0.536 at age 45).}
 		for ageWomen := kMinAgeFert to kMaxAgeFert do
 			gIntrauterine_mortality_risk_Leridon[ageWomen] := 0.05091517857 + 0.0093172619 * ageWomen - 0.00046642857 * ageWomen * ageWomen + 0.00000866667 * ageWomen * ageWomen * ageWomen;
-		gIntrauterine_mortality_risk_Leridon[kMaxAgeFert] := 1.0;
+		{the risks are not cumulative: the last age keeps the value of the schedule. It was set
+		 to 1 here and in the three tables below, as the end of a distribution, so the two risks
+		 summed to 2 at age 59 and every conception at that age was a miscarriage.}
 
 		{Magnus, Wilcox, Morken, Weinberg and Haberg (2019), BMJ 364:l869: the whole Norwegian
 		 register 2009-2013, 421,201 pregnancies, risk of miscarriage by maternal age, overall
@@ -898,7 +938,7 @@ const
 		gIntrauterine_mortality_risk_Magnus[56] := 0.888000;
 		gIntrauterine_mortality_risk_Magnus[57] := 0.906000;
 		gIntrauterine_mortality_risk_Magnus[58] := 0.924000;
-		gIntrauterine_mortality_risk_Magnus[kMaxAgeFert] := 1.0;
+		gIntrauterine_mortality_risk_Magnus[kMaxAgeFert] := 0.942000;	{the step of 0.018 a year continued}
 
 		{-------- stillbirth risk by age: two alternative schedules --------}
 		{Barrett 1971, linear and monotone. The level at age 30 is plausible for a historical
@@ -906,7 +946,6 @@ const
 		 around 27 and an elevation below 20.}
 		for i := kMinAgeFert to kMaxAgeFert do
 			gStillbirth_mortality_risk_Barrett[i] := 0.03 + 0.001 * (i - 30);
-		gStillbirth_mortality_risk_Barrett[kMaxAgeFert] := 1.0;
 
 		{National Center for Health Statistics, Fetal Mortality: United States, 2023, National
 		 Vital Statistics Reports 74(8): fetal deaths at 20 weeks or more per 1,000 live births
@@ -965,7 +1004,7 @@ const
 		gStillbirth_mortality_risk_US2023[56] := 0.120003;
 		gStillbirth_mortality_risk_US2023[57] := 0.124678;
 		gStillbirth_mortality_risk_US2023[58] := 0.129353;
-		gStillbirth_mortality_risk_US2023[kMaxAgeFert] := 1.0;
+		gStillbirth_mortality_risk_US2023[kMaxAgeFert] := 0.134029;	{the step of 0.004675 a year continued}
 
 		{The working arrays. The defaults are the newer schedules, Magnus for intrauterine
 		 mortality and the United States 2023 shape for stillbirth. INTRA_LERIDON_MAGNUS and
@@ -1184,7 +1223,12 @@ const
 												'', g_GENPARAM.listOfParams);
 												
 			{Maximum fecundity at 22 and linear drop to 32 years, constant after NOT CLEAR WHAT THIS IS DOING}
+// ==> Claude level 2  KF-028 DECISION-LOW
+//   KF-028 (was Option 34): HIGH_LOW_FECUNDABILITY: its description says CHECK THIS, NOT CLEAR
+//   An alternative age schedule of fecundability, not normally used. Settle its meaning before it
+//   can be tested, then fix the description.
 			fixedParameters [HighLowFecundability] := parameterStateName.Create (kNotUsed, FALSE, 'HIGH_LOW_FECUNDABILITY', '',
+// <== Claude end
 												'(CHECK THIS - NOT CLEAR) Mean fecundability increases linearly up to age 32, then decrease linearly with age (TRUE or FALSE)',
 												'', g_GENPARAM.listOfParams);
 			{Léridon’s sterility model}
@@ -1222,7 +1266,11 @@ const
 			fixedParameters [normaldistributionfecundability] := parameterStateName.Create (kNotUsed, FALSE, 'NORMAL_HETEROGENEITY_FECUNDABILITY', '',
 
 												'Heterogeneity of fecundability distributed as a normal mean 0.23, std dev 0.12, like Leridon [2004] (TRUE) or as a beta (FALSE)', '', g_GENPARAM.listOfParams);																											  
+// ==> Claude level 2  KF-027 DECISION-LOW
+//   KF-027 (was Option 33): STDDEV_UNION_KIND is marked obsolete
+//   An obsolete switch that still works is a trap. Remove it, or document what it does.
 			fixedParameters [stdUnionDanielOrCampbellWood] := parameterStateName.Create (kNotUsed, TRUE, 'STDDEV_UNION_KIND', '',
+// <== Claude end
 												'(Obsolete) Standard Deviation of Union according to Daniel (TRUE) or to Campbell and Wood 1988. Defect value is TRUE', '', g_GENPARAM.listOfParams);
 			fixedParameters [waitingTimeErlangPoisson] := parameterStateName.Create (kNotUsed, TRUE, 'WAITING_TIME_ERLANG_POISSON', '',
 												'Either Erlang (TRUE) or Poisson (FALSE) for the model of waiting time before no contraception, after union or after each birth', '', g_GENPARAM.listOfParams);
@@ -1240,12 +1288,307 @@ const
 		ageWomen: longint;
 		total, factor: double;
 	begin
-		for ageWomen := kMinAgeFert to kMaxAgeFert - 1 do begin
+		{the last age is included: a woman can conceive at 59 when the sterility is fixed or a
+		 table of the settings file gives it}
+		for ageWomen := kMinAgeFert to kMaxAgeFert do begin
 			total := gIntrauterine_mortality_risk[ageWomen] + gStillbirth_mortality_risk[ageWomen];
 			if total > kMaxRiskSumAtAnyAge then begin
 				factor := kMaxRiskSumAtAnyAge / total;
 				gIntrauterine_mortality_risk[ageWomen] := gIntrauterine_mortality_risk[ageWomen] * factor;
 				gStillbirth_mortality_risk[ageWomen] := gStillbirth_mortality_risk[ageWomen] * factor;
+			end;
+		end;
+	end;
+
+	{the biological tables given in a settings file. See the interface.}
+	type
+		TTableOverride = record
+			ind, firstIndex: longint;
+			values: array of double;
+		end;
+
+	const
+		kNbOverridableTables = 13;
+		kOverridableTables: array [0..kNbOverridableTables - 1] of string = (
+			'FECUNDABILITY', 'DEFINITIVE_STERILITY', 'INTRAUTERINE_MORTALITY_RISK', 'LATE_FOETAL_DEATH',
+			'DISTRIB_INTRAUTERINE_MORTALITY', 'DISTRIB_FECUNDABILITY', 'DISTRIB_AMENORRHEA', 'DURATION_CONTR_AFTER_UNION',
+			{the life tables, the separation risk and the schedules of first union, which the program
+			 builds from the life expectancies, the separation and the union parameters}
+			'SURVIVAL_MEN', 'SURVIVAL_WOMEN', 'SEPARATION_RISK', 'PROP_SINGLE_MEN', 'PROP_SINGLE_WOMEN');
+		{1: the values never decrease (a cumulative distribution); -1: they never increase (the
+		 proportion still in amenorrhoea, surviving or still single); 0: no order}
+		kTableOrder: array [0..kNbOverridableTables - 1] of longint = (0, 1, 0, 0, 1, 1, -1, 1, -1, -1, 0, -1, -1);
+		{the tables from this index on belong to a demographic regime; the others are global}
+		kFirstRegimeTable = 6;
+		{the indices of the five tables above in kOverridableTables}
+		kTableSurvivalMen = 8;
+		kTableSurvivalWomen = 9;
+		kTableSeparation = 10;
+		kTablePropSingleMen = 11;
+		kTablePropSingleWomen = 12;
+		{A settings file writes about ten decimals, so a table read back unedited differs from the
+		 built one by less than this.}
+		kTableTolerance = 1e-8;
+
+	var
+		gTableOverrides: array of TTableOverride;
+
+	function overridableTableIndex (const name: string): longint;
+	var
+		i: longint;
+	begin
+		result := -1;
+		for i := 0 to kNbOverridableTables - 1 do
+			if (name = kOverridableTables [i]) then exit (i);
+	end;
+
+	function informationTableIndex (const name: string): longint;
+	{every table DUMPALL writes can now be read back (the life tables, the separation risk and
+	 the schedules of first union were written for information only until November 2026), so
+	 no name is an information table any more; kept for the reader, which asks}
+	begin
+		result := -1;
+		if (name = '') then exit;
+	end;
+
+	function isRegimeTable (ind: longint): boolean;
+	begin
+		result := (ind >= kFirstRegimeTable);
+	end;
+
+	function tableValuesValid (ind, firstIndex: longint; const values: array of double; out why: string): boolean;
+	var
+		i: longint;
+	begin
+		result := false;
+		why := '';
+		{the first values of three tables are fixed by what they are: everybody is alive at birth,
+		 and single before the first age at which a union can start (10 for women, 14 for men)}
+		if (ind in [kTableSurvivalMen, kTableSurvivalWomen]) and (firstIndex = 0) and (length (values) > 0) and
+				(abs (values [0] - 1.0) > kTableTolerance) then begin
+			why := 'the proportion surviving at age 0 is ' + FloatToStr (values [0]) + ', and it must be 1';
+			exit;
+		end;
+		if (ind in [kTablePropSingleMen, kTablePropSingleWomen]) then
+			for i := 0 to high (values) do
+				if ((ind = kTablePropSingleWomen) and (firstIndex + i <= kMinAgeUnion_women) or
+					(ind = kTablePropSingleMen) and (firstIndex + i <= kMinAgeUnion_men)) and
+						(abs (values [i] - 1.0) > kTableTolerance) then begin
+					why := 'the proportion single at age ' + IntToStr (firstIndex + i) + ' is ' + FloatToStr (values [i]) +
+							', and it must be 1 up to the first age at which a union can start, ' +
+							IntToStr (kMinAgeUnion_women) + ' for women and ' + IntToStr (kMinAgeUnion_men) + ' for men';
+					exit;
+				end;
+		for i := 0 to high (values) do begin
+			if IsNan (values [i]) or (values [i] < 0) or (values [i] > 1) then begin
+				why := 'at index ' + IntToStr (firstIndex + i) + ' the value ' + FloatToStr (values [i]) + ' lies outside 0 to 1';
+				exit;
+			end;
+			if (i > 0) and (kTableOrder [ind] = 1) and (values [i] < values [i - 1] - kTableTolerance) then begin
+				why := 'at index ' + IntToStr (firstIndex + i) + ' the value falls, and a cumulative distribution cannot fall';
+				exit;
+			end;
+			if (i > 0) and (kTableOrder [ind] = -1) and (values [i] > values [i - 1] + kTableTolerance) then begin
+				case ind of
+					kTableSurvivalMen, kTableSurvivalWomen: why := 'the proportion surviving';
+					kTablePropSingleMen, kTablePropSingleWomen: why := 'the proportion still single';
+				else
+					why := 'the proportion of women still in amenorrhoea';
+				end;
+				why := 'at index ' + IntToStr (firstIndex + i) + ' the value rises; the table is ' + why + ', which cannot rise';
+				exit;
+			end;
+		end;
+		result := true;
+	end;
+
+	function cellsDiffer (const a: array of double; firstIndex: longint; const values: array of double): boolean;
+	var
+		i: longint;
+	begin
+		result := false;
+		for i := 0 to high (values) do begin
+			if (firstIndex + i < 0) or (firstIndex + i > high (a)) then exit (true);
+			if (abs (a [firstIndex + i] - values [i]) > kTableTolerance) then exit (true);
+		end;
+	end;
+
+	procedure writeCells (var a: array of double; firstIndex: longint; const values: array of double);
+	var
+		i: longint;
+	begin
+		for i := 0 to high (values) do
+			if (firstIndex + i >= 0) and (firstIndex + i <= high (a)) then
+				a [firstIndex + i] := values [i];
+	end;
+
+	function tableDiffersFromBuilt (ind, firstIndex: longint; const values: array of double;
+			p: pStructDemographicRegimeSettings): boolean;
+	begin
+		case ind of
+			0: result := cellsDiffer (gFecundability, firstIndex, values);
+			1: result := cellsDiffer (gDefinitive_sterility, firstIndex, values);
+			2: result := cellsDiffer (gIntrauterine_mortality_risk, firstIndex, values);
+			3: result := cellsDiffer (gStillbirth_mortality_risk, firstIndex, values);
+			4: result := cellsDiffer (gDistrib_intrauterine_mortality_risk, firstIndex, values);
+			5: result := cellsDiffer (gDistrib_fecundability, firstIndex, values);
+			6: result := (p <> nil) and cellsDiffer (p^.temporary_sterility, firstIndex, values);
+			7: result := (p <> nil) and cellsDiffer (p^.AccDurationContrAfterUnion, firstIndex, values);
+			kTableSurvivalMen: result := (p <> nil) and cellsDiffer (p^.mortalityInfo.survival_men, firstIndex, values);
+			kTableSurvivalWomen: result := (p <> nil) and cellsDiffer (p^.mortalityInfo.survival_women, firstIndex, values);
+			kTableSeparation: result := (p <> nil) and cellsDiffer (p^.separationInfo.monthly_risk_separation, firstIndex, values);
+			kTablePropSingleMen: result := (p <> nil) and cellsDiffer (p^.pCurrUnionInfo^.prop_cel_men, firstIndex, values);
+			kTablePropSingleWomen: result := (p <> nil) and cellsDiffer (p^.pCurrUnionInfo^.prop_cel_women, firstIndex, values);
+		else
+			result := false;
+		end;
+	end;
+
+	procedure applyTableOverride (const ov: TTableOverride; p: pStructDemographicRegimeSettings);
+	var
+		age: longint;
+	begin
+		case ov.ind of
+			0: writeCells (gFecundability, ov.firstIndex, ov.values);
+			1: writeCells (gDefinitive_sterility, ov.firstIndex, ov.values);
+			2: writeCells (gIntrauterine_mortality_risk, ov.firstIndex, ov.values);
+			3: writeCells (gStillbirth_mortality_risk, ov.firstIndex, ov.values);
+			4: writeCells (gDistrib_intrauterine_mortality_risk, ov.firstIndex, ov.values);
+			5: writeCells (gDistrib_fecundability, ov.firstIndex, ov.values);
+			6: if (p <> nil) then writeCells (p^.temporary_sterility, ov.firstIndex, ov.values);
+			7: if (p <> nil) then writeCells (p^.AccDurationContrAfterUnion, ov.firstIndex, ov.values);
+			kTableSurvivalMen, kTableSurvivalWomen: if (p <> nil) then begin
+				if (ov.ind = kTableSurvivalMen) then
+					writeCells (p^.mortalityInfo.survival_men, ov.firstIndex, ov.values)
+				else
+					writeCells (p^.mortalityInfo.survival_women, ov.firstIndex, ov.values);
+				{what mortality_level derives from the two tables, as initSurvivalAdult does}
+				for age := kMinAgeUnion to kMaxAgeUnion_women do
+					p^.mortalityInfo.survivalAdult_women [age] := (p^.mortalityInfo.survival_women [age] + p^.mortalityInfo.survival_women [age + 1]) / 2.0;
+				for age := kMinAgeUnion to kMaxAgeUnion_men do
+					p^.mortalityInfo.survivalAdult_men [age] := (p^.mortalityInfo.survival_men [age] + p^.mortalityInfo.survival_men [age + 1]) / 2.0;
+			end;
+			kTableSeparation: if (p <> nil) then begin
+				writeCells (p^.separationInfo.monthly_risk_separation, ov.firstIndex, ov.values);
+				{what calcSeparation derives: separation is possible when one month has a risk, and the
+				 cumulative proportion separated, which the graphs and the table of SMAM show}
+				p^.separationInfo.separationPossible := false;
+				p^.separationInfo.cumul_separation [0] := 0.0;
+				for age := 0 to kMaxDurationUnionInMonths do begin
+					if (p^.separationInfo.monthly_risk_separation [age] > 0.0) then
+						p^.separationInfo.separationPossible := true;
+					if (age < kMaxDurationUnionInMonths) then
+						p^.separationInfo.cumul_separation [age + 1] := p^.separationInfo.cumul_separation [age] +
+								(1.0 - p^.separationInfo.cumul_separation [age]) * p^.separationInfo.monthly_risk_separation [age];
+				end;
+			end;
+			kTablePropSingleMen: if (p <> nil) then begin
+				writeCells (p^.pCurrUnionInfo^.prop_cel_men, ov.firstIndex, ov.values);
+				{the proportion of the last age is carried to the end of the array, as propCelFromRates
+				 does, and the densities of first union are taken from the proportions single}
+				for age := kMaxAgeSingle_men + 1 to high (p^.pCurrUnionInfo^.prop_cel_men) do
+					p^.pCurrUnionInfo^.prop_cel_men [age] := p^.pCurrUnionInfo^.prop_cel_men [kMaxAgeSingle_men];
+				for age := kMinAgeUnion to kMaxAgeUnion_men do
+					p^.pCurrUnionInfo^.nupt_men [age] := p^.pCurrUnionInfo^.prop_cel_men [age] - p^.pCurrUnionInfo^.prop_cel_men [age + 1];
+			end;
+			kTablePropSingleWomen: if (p <> nil) then begin
+				writeCells (p^.pCurrUnionInfo^.prop_cel_women, ov.firstIndex, ov.values);
+				for age := kMaxAgeSingle_women + 1 to high (p^.pCurrUnionInfo^.prop_cel_women) do
+					p^.pCurrUnionInfo^.prop_cel_women [age] := p^.pCurrUnionInfo^.prop_cel_women [kMaxAgeSingle_women];
+				for age := kMinAgeUnion to kMaxAgeUnion_women do
+					p^.pCurrUnionInfo^.union_women [age] := p^.pCurrUnionInfo^.prop_cel_women [age] - p^.pCurrUnionInfo^.prop_cel_women [age + 1];
+			end;
+		end;
+	end;
+
+	procedure clearTableOverrides;
+	begin
+		setLength (gTableOverrides, 0);
+	end;
+
+	procedure addTableOverride (ind, firstIndex: longint; const values: array of double);
+	var
+		n, i: longint;
+	begin
+		if (ind < 0) or (ind >= kNbOverridableTables) then exit;
+		n := length (gTableOverrides);
+		for i := 0 to high (gTableOverrides) do
+			if (gTableOverrides [i].ind = ind) then n := i;
+		if (n = length (gTableOverrides)) then setLength (gTableOverrides, n + 1);
+		gTableOverrides [n].ind := ind;
+		gTableOverrides [n].firstIndex := firstIndex;
+		setLength (gTableOverrides [n].values, length (values));
+		for i := 0 to high (values) do
+			gTableOverrides [n].values [i] := values [i];
+	end;
+
+	procedure applyGlobalTableOverrides;
+	var
+		i: longint;
+	begin
+		for i := 0 to high (gTableOverrides) do
+			if not isRegimeTable (gTableOverrides [i].ind) then
+				applyTableOverride (gTableOverrides [i], nil);
+	end;
+
+	{Called at the end of the initialisation of each regime, so also at each step of a sweep. It
+	 only reads the list, which does not change during a run, so the threads that initialise
+	 several cohorts at once can call it together.}
+	procedure applyRegimeTableOverrides (p: pStructDemographicRegimeSettings);
+	var
+		i: longint;
+	begin
+		if (p = nil) then exit;
+		for i := 0 to high (gTableOverrides) do
+			if isRegimeTable (gTableOverrides [i].ind) then
+				applyTableOverride (gTableOverrides [i], p);
+	end;
+
+	{whether the settings file gives its own version of the table name, in place of the one the
+	 program builds}
+	function tableOverridden (const name: string): boolean;
+	var
+		i: longint;
+	begin
+		result := false;
+		for i := 0 to high (gTableOverrides) do
+			if (kOverridableTables [gTableOverrides [i].ind] = name) then exit (true);
+	end;
+
+	procedure reportTableOverrides;
+	var
+		i: longint;
+	begin
+		for i := 0 to high (gTableOverrides) do begin
+			memoWriteLn (['===> ', kOverridableTables [gTableOverrides [i].ind], ': the table given in the settings file ',
+					'is used instead of the one the program builds from the other settings']);
+			if (gTableOverrides [i].ind = 6) and (g_GENPARAM.RUNTIME [nStepsAmeno].value > 1) then
+				memoWriteLn (['===> WARNING: NSTEP_AMENORRHEA = ', g_GENPARAM.RUNTIME [nStepsAmeno].value,
+						' has no effect: every step uses DISTRIB_AMENORRHEA from the settings file']);
+			if (gTableOverrides [i].ind = 7) and (g_GENPARAM.RUNTIME [nStepsContrUseAfterUnion].value > 1) then
+				memoWriteLn (['===> WARNING: NSTEP_CONTRACEP_BEFORE_FIRST_CHILD = ', g_GENPARAM.RUNTIME [nStepsContrUseAfterUnion].value,
+						' has no effect: every step uses DURATION_CONTR_AFTER_UNION from the settings file']);
+			case gTableOverrides [i].ind of
+				kTableSurvivalMen, kTableSurvivalWomen:
+					memoWriteLn (['    the life expectancy of the same sex (LIFE_EXPECTANCY_AT_BIRTH_WOMEN or _MEN) has no ',
+							'effect, and the check of the table against it (e0Table) is not made']);
+				kTableSeparation: begin
+					memoWriteLn (['    the risk is used as it is: SEPARATION and SEPARATION_ADJUSTED have no effect and the ',
+							'search for the adjusted separation does not run']);
+					if (g_GENPARAM.RUNTIME [nStepsSeparation].value > 1) then
+						memoWriteLn (['===> WARNING: NSTEP_SEPARATION = ', g_GENPARAM.RUNTIME [nStepsSeparation].value,
+								' has no effect: every step uses SEPARATION_RISK from the settings file']);
+				end;
+				kTablePropSingleMen, kTablePropSingleWomen: begin
+					memoWriteLn (['    the mean age at union, its standard deviation and the proportion ever in union of the ',
+							'same sex have no effect on the schedule; the two mean ages at union still set the age ',
+							'difference between partners, and the check of the schedule against them (ageUnionSchedule) ',
+							'is not made for that sex']);
+					if (g_GENPARAM.RUNTIME [nStepsUnion_mean].value > 1) or (g_GENPARAM.RUNTIME [nStepsUnion_prop].value > 1) or
+							(g_GENPARAM.RUNTIME [nStepsUnion_Dev].value > 1) then
+						memoWriteLn (['===> WARNING: the steps of the union parameters have no effect on that schedule: ',
+								'every step uses ', kOverridableTables [gTableOverrides [i].ind], ' from the settings file']);
+				end;
 			end;
 		end;
 	end;
@@ -1277,6 +1620,8 @@ const
 			if (kind in kFixedParamModifiers) then
 				fixParameter (kind, g_GENPARAM.fixedParameters [kind].param.value);
 		end;
+		{the tables a settings file gives in place of these, before the cap, which applies to them too}
+		applyGlobalTableOverrides;
 		capConceptionOutcomeRisks;
 	end;
 	
@@ -1521,8 +1866,6 @@ const
 			previous := nil;
 			next := nil;
 			check := kInfoChildCheck;
-			arrayChildren := nil;
-			posInArray := kNotDefined;
 		end;
 	end;
 
@@ -1540,142 +1883,8 @@ const
 		result := pChild;
 	end;
 
-	procedure CreateArrayChildren(var arrayChildren: arrayOfInfoChild);
-	var
-		ind: longint;
-        pChild: pInfoChildType;
+   	procedure newChild (var pChild: pInfoChildType);
 	begin
-		if not g_GENPARAM.USE_ARRAY_CHILDREN.value then begin
-			setLength (arrayChildren, 0);
-			exit;
-		end;
-		setLength (arrayChildren, kInitNumberChildType);
-		for ind := low(arrayChildren) to high(arrayChildren) do begin
-			new (pChild);
-			newPtr (ptr(pChild), 'pInfoChildType');
-            arrayChildren[ind] := pChild;
-		end;
-	end;
-	
-	procedure DestroyArrayChildren(var arrayChildren: arrayOfInfoChild);
-	var
-		ind: longint;
-		pChild: pInfoChildType;
-	begin
-		if not g_GENPARAM.USE_ARRAY_CHILDREN.value then exit;
-		for ind := low(arrayChildren) to high(arrayChildren) do begin
-			pChild := arrayChildren[ind];
-			if pChild^.arrayChildren <> nil then begin
-				breakOnFailure;
-				pChild^.arrayChildren := nil;
-			end;
-			disposePtr(ptr(pChild), 'pInfoChildType');
-            arrayChildren[ind] := nil;
-		end;
-		setLength (arrayChildren, 0);
-	end;	
-
-
-	procedure newChild_AC (var pChild: pInfoChildType; const arrayChildren: arrayOfInfoChild = nil);
-	begin
-		if arrayChildren = nil then begin
-			breakOnFailure;
-			writeAndWaitConst (['===> ERROR: wrong call to newChild. Very bad']);
-			exit;
-		end;
-		if pChild = nil then begin
-			// top of the list
-			pChild := arrayChildren[0];
-			initChild (pChild);
-			pChild^.arrayChildren := arrayChildren;
-			pChild^.posInArray := 0;
-			exit;
-		end;
-		// go to tail of list
-		while (pChild^.next <> nil) and (pChild^.ageMotherAtChildbirth > 0.0) do begin
-			pChild := pChild^.next;
-		end;
-		if pChild^.next <> nil then begin
-			// we are not at the tail, and we have found an empty child record
-			breakOnFailure;
-		end;
-		// we are at the tail of the list
-		if pChild^.posInArray >= (length (pChild^.arrayChildren) - 1) then begin
-			setLength (pChild^.arrayChildren, length (pChild^.arrayChildren) + kAddNumberChildType);
-			if gRunFromIDE then
-				// this is not wrong proper, but should be avoided as we try to reserve enough memory beforehand
-				memoWriteLn (['Growing pInfoChildType list']);
-		end;
-		pChild^.next := pChild^.arrayChildren[pChild^.posInArray + 1];
-		initChild (pChild^.next);
-		pChild^.next^.arrayChildren := pChild^.arrayChildren;
-		pChild^.next^.posInArray := pChild^.posInArray + 1;
-		pChild^.next^.previous := pChild;
-		pChild := pChild^.next;
-	end;
-
-	procedure disposeChild_AC ( var pChild: pInfoChildType );
-    var
-        pCurrChild: pInfoChildType;
-	begin
-		if (pChild <> nil) then begin
-            pChild^.arrayChildren := nil; // decrease the reference count
-            pChild^.posInArray := kNotDefined;
-			if (pChild^.previous <> nil) then begin
-                pCurrChild := pChild^.previous;
-            	pCurrChild^.next := nil;
-			end;
-			if (pChild^.next <> nil) then begin
-                pCurrChild := pChild^.next;
-           		disposeChild_AC (pCurrChild);
-			end;
-            pChild := nil;
-		end;
-	end;
-
-	function duplicateChildrenList_AC (pChild: pInfoChildType; var arrayChildren: arrayOfInfoChild): pInfoChildType;
-	var
-		pChild_dup: pInfoChildType = nil;
- 		ind: longint;
-	begin
-		if pChild = nil then begin
-			duplicateChildrenList_AC := nil;
-			exit;
-		end;
-        if (length (arrayChildren) = 0) then
-			if gRunFromIDE then begin
-				writeAndWaitConst (['===> ERROR: Bad: arrayChildren should have a positive size']);
-				breakOnFailure;
-			end;
-		newChild_AC (pChild_dup, arrayChildren);
-		duplicateChildrenList_AC := pChild_dup;
-		if length(pChild^.arrayChildren) > length(arrayChildren) then begin
-			setLength(arrayChildren, length(pChild^.arrayChildren));
-			if gRunFromIDE then
-				// this is not wrong proper, but should be avoided as we try to reserve enough memory beforehand
-				memoWriteLn (['Growing arrayChildren size']);
-		end;
-		for ind := 0 to (length(arrayChildren) - 1) do begin
-			if pChild = nil then break;
-			pChild_dup := arrayChildren[ind];
-			// pChild and pChild_dup both are pointers to a record, so we can copy directly
-			pChild_dup^ := pChild^;
-			pChild_dup^.arrayChildren := arrayChildren;
-			pChild_dup^.posInArray := ind;
-			if pChild^.previous <> nil then
-				pChild_dup^.previous := arrayChildren[ind - 1];
-			if pChild^.next <> nil then
-				pChild_dup^.next := arrayChildren[ind + 1];
-			pChild := pChild^.next;
-		end;
-	end;
-
-   	procedure newChild (var pChild: pInfoChildType; const arrayChildren: arrayOfInfoChild = nil);
-	begin
-		if (arrayChildren <> nil) and (length(arrayChildren) > 0) then begin
-			newChild_AC (pChild, arrayChildren);
-			exit;
-		end;
 		if pChild = nil then
 		begin
 			new (pChild);
@@ -1689,7 +1898,7 @@ const
 		end;
 		if pChild^.next <> nil then begin
 			// we are not at the tail, and we have found an empty child record
-			breakOnFailure;
+			if reportFailure (chk_fec_emptyChildRecordInList, []) then breakOnFailure;
 		end;
 		// we are at the tail of the list
 		if pChild^.next = nil then
@@ -1702,7 +1911,7 @@ const
 			pChild := pChild^.next;
 		end else
 			// if this not the case, we have a problem
-			breakOnFailure;
+			if reportFailure (chk_fec_emptyChildRecordInList, []) then breakOnFailure;
 	end;
 
     procedure disposeChild ( var pChild: pInfoChildType );
@@ -1710,10 +1919,6 @@ const
         pCurrChild: pInfoChildType;
 	begin
        	if pChild = pInfoChildType(nil) then exit;
-        if pChild^.posInArray <> kNotDefined then begin
-            disposeChild_AC (pChild);
-            exit;
-        end;
 		if pChild <> pInfoChildType(nil) then begin
 			if (pChild^.previous <> pInfoChildType(nil)) then begin
                 pCurrChild := pChild^.previous;
@@ -1736,11 +1941,6 @@ const
 			duplicateChildrenList := nil;
 			exit;
 		end;
-		if pChild^.posInArray <> kNotDefined then
-		begin
-			writeAndWaitConst (['===> ERROR: should have been a call to duplicateChildrenList_AC']);
-			breakOnFailure;
-		end;
 		copyChild (pChild, pChild_dup);
 		duplicateChildrenList := pChild_dup;
 		while (pChild^.next <> nil) do
@@ -1761,6 +1961,13 @@ const
 		end;
 	end;
 
+// ==> Claude level 8  KF-149 OPEN-LOW
+//   KF-149: fecundabilityLevel walks the cumulative distribution cell by cell
+//   kMaxDistribFecundability is 300, so about 150 iterations a call. Nothing once per birth
+//   interval; in the innermost loop once per cycle of exposure. A precomputed inverse table or a
+//   binary search makes it one lookup, but a table indexed by the draw does not reproduce the scan
+//   exactly, so it would change results with the switch on.
+// <== Claude end
 	function fecundabilityLevel (randomGenerator: TRandomNumberGenerator):double;
 	var
 		dummy: double;
@@ -1856,6 +2063,11 @@ const
 	end;
 	
 	// Compute TIME TO CONCEPTION table
+// ==> Claude level 5  KF-072 CHECK-HIGH
+//   KF-072: The waiting time to conception
+//   Mean and variance against the fecundability distribution in force, with and without the per-
+//   cycle redraw (RESHUFFLED_FECUNDABILITY).
+// <== Claude end
 	procedure timeToConception ( unionStates: TUnionsType; pChild: pInfoChildType; objOutputFert: TOutputFertility );
 	var
 		unionCurrent, unionNum: longint;
@@ -1921,10 +2133,10 @@ const
 				monthStopBad := Unions [unionCurrent - 1].monthStopIsStopping;
 				if ( unionCurrent < nbUnions ) then begin
 					for unionNum := unionCurrent+1 to nbUnions do begin
-							durationCurr := Unions [unionCurrent - 1].monthStop - Unions [unionCurrent - 1].monthStart + 1;
+							durationCurr := Unions [unionNum - 1].monthStop - Unions [unionNum - 1].monthStart + 1;
 							if durationCurr > duration then begin
 								duration := durationCurr;
-								monthStart := Unions [unionCurrent - 1].monthStart;
+								monthStart := Unions [unionNum - 1].monthStart;
 								monthStopBad := Unions [unionNum - 1].monthStopIsStopping;
 							end;
 					end;
@@ -2344,6 +2556,11 @@ that the woman be sterile before this decrease}
 			nbWomen := nbWomen + distNC [indChild];
 			TFR := TFR + distNC [indChild] * indChild;
 			VARIANCE := VARIANCE + distNC [indChild] * indChild * indChild;
+		end;
+		if nbWomen = 0 then begin
+			TFR := kNotDefined;
+			VARIANCE := kNotDefined;
+			exit;
 		end;
 		TFR := TFR / nbWomen;
 		VARIANCE := VARIANCE / nbWomen - TFR * TFR;

@@ -61,7 +61,6 @@ type
 		INIT_RANDOM_NUMBERS: TCheckBox;
 		PropEverMen: TLabel;
 		ModelOptionsGroup: TGroupBox;
-		OUTPUT_BOOTSTRAP_MULTIPLE_INDIV_FILES: TCheckBox;
 		OutputOptions: TButton;
 		COHORTS: TComboBox;
 		ContraceptionUseGroup: TGroupBox;
@@ -69,6 +68,7 @@ type
 		AMENORRHEA_Group: TGroupBox;
 		AMENO_ALPHA: TEdit;
 		AMENO_BETA: TEdit;
+		AMENO_ALPHA_HIGH: TEdit;
 		DemReg_group: TGroupBox;
 		Cohort_label: TLabel;
 		DEM_REG_FILENAME: TEdit;
@@ -76,8 +76,6 @@ type
 		SeparationGroup: TGroupBox;
 		SEPARATION: TEdit;
 		SeparationSteps: TGroupBox;
-		BOOTSTRAP_NRUNS: TEdit;
-		Boostrapping: TLabel;
 		COHORTS_SIM_Group: TGroupBox;
 		LAST_COHORT: TEdit;
 		FIRST_COHORT: TEdit;
@@ -96,6 +94,8 @@ type
 		FreqSep: TLabel;
 		SecondSeparationLabel: TLabel;
 		NEGO: TEdit;
+		nWomenLab: TLabel;
+		NWOMEN: TEdit;
 		NSTEP_AMENORRHEA: TEdit;
 		NStepsAmenoGroup: TGroupBox;
 		AmenoAlpha: TLabel;
@@ -184,6 +184,7 @@ type
 		onChangeHandler: TNotifyEvent;
 //====== END COMMON PART =====//
 		onValidateHandler: TValidateEntryEvent;
+		procedure AsyncUpdateValues (Data: PtrInt);
 		destructor Destroy; override;
 end;
 
@@ -225,6 +226,25 @@ begin
 		gLazDumpFileName := ExtractFileName(gLazDumpFileName);
 		initCmd ();
 		dumpConfigInfo (gPathToConfig, gLazDumpFileName, true);
+		{The values of the cohorts are kept in the cohort file only, and the settings file names that
+		 file without a folder, so it must stand beside the settings file. When the values are those
+		 read, no question is asked: the cohort file read is copied beside the settings file, if it is
+		 not there already. When they were changed in this window, the question is asked, and the file
+		 replaced is kept as .bak (saveCohortFileBesideSettings).}
+		if (g_FileName_DemographicRegime.value <> '') then begin
+			if not cohortValuesChanged then
+				saveCohortFileBesideSettings (gPathToConfig)
+			else if MessageDlg ('Save the cohort file as well',
+					'These settings use the cohort file ' + g_FileName_DemographicRegime.value + ', and the values of ' +
+					'its cohorts have been changed since it was read. They are kept in the cohort file only.' + LineEnding + LineEnding +
+					'Write the cohort file ' + gPathToConfig + g_FileName_DemographicRegime.value + ' now, with the values ' +
+					'in memory? A file of that name is kept as ' + g_FileName_DemographicRegime.value + '.bak.',
+					mtConfirmation, [mbYes, mbNo], 0) = mrYes then
+				saveCohortFileBesideSettings (gPathToConfig)
+			else if not FileExists (gPathToConfig + g_FileName_DemographicRegime.value) then
+				memoWriteLn (['===> WARNING: the settings file names the cohort file ', g_FileName_DemographicRegime.value,
+						', which is not in ', gPathToConfig, '; the settings file cannot be read until the cohort file is put there']);
+		end;
 	end;
 	ToggleChanges(Sender);
 	//ModalResult := mrClose;
@@ -234,6 +254,11 @@ procedure TConfigForm.OutputOptionsClick(Sender: TObject);
 begin
 	NoOnChange;
 	OutputForm.ShowModal;
+	{the window's boxes were disconnected for the nested dialog (NoOnChange); they are connected
+	 again here, with the values shown again, instead of waiting for the window to be activated
+	 once more, which on Windows may not happen (KF-241)}
+	NoOnChange;
+	showValues;
 	ChangesMadeToDefaultValues := ChangesMadeToDefaultValues or OutputForm.ChangesMadeToDefaultValues;
 	ToggleChanges(Sender);
 end;
@@ -244,12 +269,45 @@ var
 	filenameWithPath: string;
 	numSimul: longint = 0;
 begin
-	defaultConfigFile;
-	defaultConfig ();
 	s := 'KinFert cohorts file|*.txt';
 	OpenDialogCohortsFile.Filter := s;
 	OpenDialogCohortsFile.Options := OpenDialogCohortsFile.Options+[ofFileMustExist];
+// ==> Claude level 4  KF-220 OPEN-MEDIUM
+//   KF-220: Mac: a file chooser opened before the application is active can abort the program (Lazarus Cocoa, not KinFert)
+//   On a cold launch in the background (the application not yet active), Read Cohorts followed by a
+//   click in the file list and Escape ends in SIGABRT before Execute returns. The cause is in the
+//   Cocoa widgetset of Lazarus 4.6 (cocoawsdialogs.pas, ReplaceEditMenu and RestoreEditMenu): the
+//   temporary Edit item is inserted in one main menu and removed, by its index, from the menu that
+//   is current at the end, which is another, empty one. It happens with and without KF-207. The
+//   audit has a tested correction of the widgetset (keep the owning menu and the inserted item,
+//   remove by identity): 14 native dialogs in two sessions without a crash. Nothing can be changed
+//   in the KinFert sources for this. For the release: build the Mac binary with a Lazarus in which
+//   cocoawsdialogs.pas has that correction (archives 'Mac startup chooser' and 'broader startup
+//   chooser', file harness/proposed-menu-ownership-fix.diff), state it in the build instructions,
+//   and report it to the Lazarus bug tracker.
+//   Audit of 16 and 17 November 2026 (archives 'keyboard clipboard and menu tracking', 'Undo Redo
+//   routing', 'menu tracking and nested dialogs'), with the corrected widgetset:
+//   - Edit menu commands (Select All, Copy, Cut, Paste, Undo, Redo) work in the chooser, and so do
+//     the physical shortcuts Cmd-A/C/X/V and Cmd-Z/Cmd-Shift-Z once the chooser has the focus. The
+//     earlier failures of Undo and Redo were a matter of focus; a plain AppKit program behaves the
+//     same. No change is needed for the shortcuts.
+//   - Nested dialogs (Config, Read Cohorts, Go To; Config, Save, overwrite confirmation; Config,
+//     Outputs, Select kin) restore the menus and return in order; a cancelled overwrite leaves the
+//     file unchanged; a cancelled Read Cohorts leaves the settings unchanged.
+//   - Still open: after an inner dialog closes, the focus can go to the main window instead of the
+//     dialog still open (Config). Seen once in the program, on a second Read Cohorts after other
+//     nested dialogs: Cmd-W gave Config back. The same happens with the uncorrected widgetset and
+//     not in plain AppKit; the lead is the focus restored by TCommonDialog.Execute in the LCL
+//     (commondialog.inc). No data lost, no hang. A possible step in KinFert, untested: bring the
+//     Config form to the front after Execute returns. To test on the Mac before changing anything.
+//   - Lazarus lcl/interfaces/cocoa/cocoawsdialogs.pas (outside the project)
+// <== Claude end
 	if not OpenDialogCohortsFile.Execute then exit;
+	{the settings are reset only once a file has
+	 been chosen. Before, they were reset ahead of the dialog, so Cancel or Escape left 37 parameters
+	 at their defaults (NWOMEN and NEGO 10000) while the window still showed the old values.}
+	defaultConfigFile;
+	defaultConfig ();
 	try
 		initCmd ();
 		filenameWithPath := OpenDialogCohortsFile.filename;
@@ -257,6 +315,7 @@ begin
 		g_FileName_DemographicRegime.value := ExtractFileName(filenameWithPath);
 		if DemRegimeCollection_readData (g_FileName_DemographicRegime.value) then begin
 			DemRegimeCollection_adjustData ();
+			cohortFileWasRead (filenameWithPath);
 			CohortsFileName.caption := g_FileName_DemographicRegime.value;
 			CohortsFileName.left := 936;
 			NoOnChange;
@@ -299,6 +358,9 @@ procedure TConfigForm.LowLevelOptionsClick(Sender: TObject);
 begin
 	NoOnChange;
 	LowLevelForm.ShowModal;
+	{as in OutputOptionsClick}
+	NoOnChange;
+	showValues;
 	ChangesMadeToDefaultValues := ChangesMadeToDefaultValues or LowLevelForm.ChangesMadeToDefaultValues;
 	ToggleChanges(Sender);
 end;
@@ -319,6 +381,9 @@ procedure TConfigForm.CommentBtnClick(Sender: TObject);
 begin
 	NoOnChange;
 	Documentation.ShowModal;
+	{as in OutputOptionsClick}
+	NoOnChange;
+	showValues;
 	ChangesMadeToDefaultValues := ChangesMadeToDefaultValues or Documentation.ChangesMadeToDefaultValues;
 	ToggleChanges(Sender);
 end;
@@ -326,7 +391,6 @@ end;
 procedure TConfigForm.CreateCohortFileClick(Sender: TObject);
 var
 	cohortConfigFileName: string;
-	mem: boolean;
 begin
 	SaveConfigDialog.Title := 'Write a cohort config file';
 	SaveConfigDialog.Filter := 'KinFert config file|*.txt';
@@ -337,10 +401,7 @@ begin
 	begin
 		cohortConfigFileName := SaveConfigDialog.Filename;
 		initCmd ();
-		mem := g_GENPARAM.CREATE_COHORT_FILE.value;
-		g_GENPARAM.CREATE_COHORT_FILE.value := true;
-		dumpConfigInfo (ExtractFilePath(cohortConfigFileName), ExtractFileName(cohortConfigFileName), false, true, false);
-		g_GENPARAM.CREATE_COHORT_FILE.value := mem;
+		DemRegimeCollection_writeData (true, cohortConfigFileName, not g_GENPARAM.WRITE_ADJUSTED_VALUES.value, true);
 	end;
 end;
 
@@ -454,7 +515,22 @@ begin
 	lastComponentChange := currentComponentChange;
 	myComponentHelper.CreateComponentChange(FindComponent ('LAST_COHORT'), g_GENPARAM.RUNTIME[cmd_lastCohort], currentComponentChange, onChangeHandler, kIsInteger);
 	lastComponentChange.UpdateOtherOnChange(currentComponentChange);
-	myComponentHelper.CreateComponentChange(FindComponent ('STEP_COHORT'), g_GENPARAM.RUNTIME[cmd_stepCohort], currentComponentChange, onChangeHandler, kIsInteger);
+	myComponentHelper.CreateComponentChange(
+		FindComponent ('STEP_COHORT'),
+		g_GENPARAM.RUNTIME[cmd_stepCohort],
+		currentComponentChange,
+		onChangeHandler,
+		kIsInteger,
+		kMinStepCohort,
+		kMaxStepCohort);
+	{without a cohort file one cohort only is simulated, so the last cohort and the step
+	 cannot be edited, and the last cohort is the first}
+	if StablePopulation then begin
+		g_GENPARAM.RUNTIME[cmd_lastCohort].value := g_GENPARAM.RUNTIME[cmd_firstCohort].value;
+		LAST_COHORT.Text := IntToStr (g_GENPARAM.RUNTIME[cmd_lastCohort].value);
+	end;
+	LAST_COHORT.Enabled := not StablePopulation;
+	STEP_COHORT.Enabled := not StablePopulation;
 
 	myComponentHelper.CreateComponentChange(FindComponent ('FERTILITY'), g_GENPARAM.FERTILITY, currentComponentChange, onChangeHandler);
 	myComponentHelper.CreateComponentChange(FindComponent ('CTFR'), g_pDEM_REG^.CTFR, currentComponentChange, onChangeHandler, kIsDouble, kMinCTFR, kMaxCTFR);
@@ -514,8 +590,9 @@ begin
 	myComponentHelper.CreateComponentChange(FindComponent ('REPARTNERING_MEN'), g_pDEM_REG^.dp[repartnering_men_par], currentComponentChange, onChangeHandler, kIsDouble, kMinRepartneringProp, kMaxRepartneringProp);
 	myComponentHelper.CreateComponentChange(FindComponent ('REPARTNERING_WID_WOMEN'), g_pDEM_REG^.dp[repartnering_wid_women_par], currentComponentChange, onChangeHandler, kIsDouble, kMinRepartneringProp, kMaxRepartneringProp);
 	myComponentHelper.CreateComponentChange(FindComponent ('REPARTNERING_WID_MEN'), g_pDEM_REG^.dp[repartnering_wid_men_par], currentComponentChange, onChangeHandler, kIsDouble, kMinRepartneringProp, kMaxRepartneringProp);
-	myComponentHelper.CreateComponentChange(FindComponent ('AMENO_ALPHA'), g_pDEM_REG^.dp[amenorrhea_alpha], currentComponentChange, onChangeHandler, kIsDouble, kMinAmenorrheaParam, kMaxAmenorrheaParam);
-	myComponentHelper.CreateComponentChange(FindComponent ('AMENO_BETA'), g_pDEM_REG^.dp[amenorrhea_beta], currentComponentChange, onChangeHandler, kIsDouble, kMinAmenorrheaParam, kMaxAmenorrheaParam);
+	myComponentHelper.CreateComponentChange(FindComponent ('AMENO_ALPHA'), g_pDEM_REG^.dp[amenorrhea_alpha], currentComponentChange, onChangeHandler, kIsDouble, kMinAmenorrheaAlpha, kMaxAmenorrheaAlpha);
+	myComponentHelper.CreateComponentChange(FindComponent ('AMENO_ALPHA_HIGH'), g_pDEM_REG^.dp[amenorrhea_alpha_high], currentComponentChange, onChangeHandler, kIsDouble, kMinAmenorrheaAlpha, kMaxAmenorrheaAlpha);
+	myComponentHelper.CreateComponentChange(FindComponent ('AMENO_BETA'), g_pDEM_REG^.dp[amenorrhea_beta], currentComponentChange, onChangeHandler, kIsDouble, kMinAmenorrheaBeta, kMaxAmenorrheaBeta);
 	myComponentHelper.CreateComponentChange(FindComponent ('NSTEP_AMENORRHEA'), g_GENPARAM.RUNTIME[NStepsAmeno], currentComponentChange, onChangeHandler, kIsInteger, kMinNStepInterpolation, kMaxNStepInterpolation);
 	myComponentHelper.CreateComponentChange(FindComponent ('FIXED_AMENORRHEA'), g_GENPARAM.fixedParameters [fixedAmenorrhea].state, currentComponentChange, onChangeHandler);
 	if StablePopulation() then currentComponentChange.ActivateDisabling (FindComponent ('ZERO_FIXED_AMENORRHEA_'));
@@ -530,11 +607,9 @@ begin
 	myComponentHelper.CreateComponentChange(FindComponent ('WAITING_TIME_SPACING'), g_pDEM_REG^.meanTimeSpacing, currentComponentChange, TNotifyEvent(onValidateHandler), kIsInteger, kMinWaitingTimeYears, kMaxWaitingTimeYears, kMaxIndBirthIntervals, kMaxIndBirthIntervals);
 	myComponentHelper.CreateComponentChange(FindComponent ('PROP_WOMEN_AT_BIRTH'), g_pDEM_REG^.dp[propWomenAtBirth], currentComponentChange, onChangeHandler, kIsDouble, kMinPropWomenAtBirth, kMaxPropWomenAtBirth);
 
-	//myComponentHelper.CreateComponentChange(FindComponent ('DUMP'), g_GENPARAM.DUMP, currentComponentChange, onChangeHandler);
 	myComponentHelper.CreateComponentChange(FindComponent ('DUMPALL'), g_GENPARAM.DUMPALL, currentComponentChange, onChangeHandler);
 	currentComponentChange.ActivateUnCheck (FindComponent ('WRITE_ONLY_CHANGES'), true);
 	myComponentHelper.CreateComponentChange(FindComponent ('DUMPALLCOHORTS'), g_GENPARAM.DUMPALLCOHORTS, currentComponentChange, onChangeHandler);
-	myComponentHelper.CreateComponentChange(FindComponent ('CREATE_COHORT_FILE'), g_GENPARAM.CREATE_COHORT_FILE, currentComponentChange, onChangeHandler);
 	myComponentHelper.CreateComponentChange(FindComponent ('DETAILED_COHORT_DATA'), g_GENPARAM.DETAILED_COHORT_DATA, currentComponentChange, onChangeHandler);
 	myComponentHelper.CreateComponentChange(FindComponent ('WRITE_ONLY_CHANGES'), g_GENPARAM.WRITE_ONLY_CHANGES, currentComponentChange, onChangeHandler);
 	myComponentHelper.CreateComponentChange(FindComponent ('FIXED_FERTILITY_VALUE'), g_GENPARAM.FIXED_FERTILITY_VALUE, currentComponentChange, onChangeHandler);
@@ -577,12 +652,11 @@ begin
 	currentComponentChange.ActivateDisabling (FindComponent ('EFF_STOPPING_CONTRACEP'), kNotUsed, kNotUsed, true);
 	currentComponentChange.ActivateDisabling (FindComponent ('PROP_USING_SPACING'), kNotUsed, kNotUsed, true);
 	currentComponentChange.ActivateDisabling (FindComponent ('WAITING_TIME_SPACING'), kNotUsed, kNotUsed, true);
-	myComponentHelper.CreateComponentChange(FindComponent ('STABLE_POPULATION'), g_GENPARAM.STABLE_POPULATION, currentComponentChange, onChangeHandler);
+//	myComponentHelper.CreateComponentChange(FindComponent ('STABLE_POPULATION'), g_GENPARAM.STABLE_POPULATION, currentComponentChange, onChangeHandler);
+	{STABLE_POPULATION is kept inactive and has no control}
 	myComponentHelper.CreateComponentChange(FindComponent ('EDUCATION'), g_GENPARAM.eduKind, currentComponentChange, onChangeHandler);
 	myComponentHelper.CreateComponentChange(FindComponent ('FILENAME'), g_FileName, currentComponentChange, onChangeHandler, kIsString);
 	myComponentHelper.CreateComponentChange(FindComponent ('DEM_REG_FILENAME'), g_FileName_DemographicRegime, currentComponentChange, onChangeHandler, kIsString);
-	myComponentHelper.CreateComponentChange(FindComponent ('BOOTSTRAP_NRUNS'), g_GENPARAM.RUNTIME[gBootstrap_nRuns], currentComponentChange, onChangeHandler, kIsInteger, kMinBootstrapRuns, kMaxBootstrapRuns);
-	myComponentHelper.CreateComponentChange(FindComponent ('OUTPUT_BOOTSTRAP_MULTIPLE_INDIV_FILES'), g_GENPARAM.OUTPUT_BOOTSTRAP_MULTIPLE_INDIV_FILES, currentComponentChange, onChangeHandler);
 
 	EnableControl (self, 'NSTEP_UNION_MEAN', StablePopulation());
 	EnableControl (self, 'NSTEP_UNION_PROP', StablePopulation());
@@ -615,6 +689,11 @@ begin
 	self.componentsInfoDestroy;
 	self.componentsInfoCreate;
 	self.showValues;
+end;
+
+procedure TConfigForm.AsyncUpdateValues (Data: PtrInt);
+begin
+	updateValues;
 end;
 
 procedure TConfigForm.myChangeHandler(Sender : TObject);

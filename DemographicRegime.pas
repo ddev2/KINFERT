@@ -24,7 +24,8 @@ uses
 	function DemRegimeCollection_last: pStructDemographicRegimeSettings;
 	function DemRegimeCollection_readData (fileName: string): boolean;
 	procedure DemRegimeCollection_adjustData ();
-	procedure DemRegimeCollection_writeData (cohorts: boolean; fileNameWithPath: string = ''; removeOptional: boolean = true);
+	procedure DemRegimeCollection_writeData (cohorts: boolean; fileNameWithPath: string = ''; removeOptional: boolean = true;
+				onlyCohortsRead: boolean = false);	{true for a cohort file, which has only the cohorts read, not the interpolated ones}
 	procedure DemRegimeCollection_writeAdjustedValues;
 	procedure DemRegimeCollection_SetChangedDefaultValues;
 	function DemRegimeCollection_CheckChangedDefaultValues (): boolean;
@@ -125,8 +126,8 @@ uses
 		p^.lp[nEgoPar] := LongintName.Create(10000, 'NEGO', 'Number of persons for the kinship model (proportional to the number of births in the population)', p^.listOfParams);
 				
 		{============ MORTALITY =============}
-		p^.dp[e0_women] := DoubleName.Create (80, 'LIFE_EXPECTANCY_AT_BIRTH_WOMEN', 'Selecting a West Life Table model for women', p^.listOfParams);
-		p^.dp[e0_men] := DoubleName.Create (76.647, 'LIFE_EXPECTANCY_AT_BIRTH_MEN', 'Selecting a West Life Table model for men', p^.listOfParams);
+		p^.dp[e0_women] := DoubleName.Create (80, 'LIFE_EXPECTANCY_AT_BIRTH_WOMEN', 'Selecting a UN General model life table for women', p^.listOfParams);
+		p^.dp[e0_men] := DoubleName.Create (76.647, 'LIFE_EXPECTANCY_AT_BIRTH_MEN', 'Selecting a UN General model life table for men', p^.listOfParams);
 		
 		{========= SEX RATIO AT BIRTH ======}
 		p^.dp[propWomenAtBirth] := DoubleName.Create (0.488, 'PROP_WOMEN_AT_BIRTH', 'Sex ratio at birth: proportion of women', p^.listOfParams);
@@ -153,7 +154,12 @@ uses
 				'at the start of first union', p^.listOfParams);
 		
 		{Contraception effectiveness}
+// ==> Claude level 2  KF-026 DECISION-LOW
+//   KF-026 (was Option 32): EFF_CONTRACEP_BEFORE_UNION is described as not implemented
+//   Confirm by one run that it does nothing, then either implement it or say so in the manual and
+//   the dialog.
 		p^.dp[effContBeforeUnion] := DoubleName.Create (1.0, 'EFF_CONTRACEP_BEFORE_UNION',
+// <== Claude end
 			'Effectiveness of contraception before first union (not implemented at the moment)', p^.listOfParams);
 		p^.effStopping := ArrayOfDoubleName.Create(kNumDifferentsBirthIntervals, 'EFF_STOPPING_CONTRACEP',
 		'A value between 0 and 1 (both included).' + LineEnding +
@@ -265,6 +271,9 @@ uses
 			'Value of alpha parameter in Lesthaeghe-Page model', p^.listOfParams);
 		p^.dp[amenorrhea_beta] := DoubleName.Create (1.0, 'AMENO_BETA',
 			'Value of beta parameter in Lesthaeghe-Page model', p^.listOfParams);
+		p^.dp[amenorrhea_alpha_high] := DoubleName.Create (0.0, 'AMENO_ALPHA_HIGH',
+			'If NSTEP_AMENORRHEA is more than 1, the value of alpha at the last step (AMENO_ALPHA is the first)', p^.listOfParams);
+		p^.dp[amenorrhea_alpha_high].optional := true;
 
 		initEduStatus (p);
 		
@@ -293,6 +302,16 @@ uses
 			p^.aPrioriPPR_result.value[ind] := 0;
 		
 		p^.dp[freqSeparationFirstIteration].value := p^.adjusted.separation_proportion;
+		{The values just put back are the ones kept when the settings file was read. Unless the file
+		 gave the adjusted ratios (ADJUSTED_PPR), they were not adjusted yet: at that moment they are
+		 all zero. The state must say so, or the next run, which the main window starts with this
+		 procedure, skips the search for the adjusted ratios (DemographicRegimeSettings_initMain and
+		 computeGenFert test adjustedValues) and simulates with ratios of zero: no woman has a child,
+		 and the run stops when the first ego looks for a mother (no births in g_RangeBirthsInfo).
+		 With the state cleared, initMain takes the ratios asked for and the search runs again, as
+		 in the first run.}
+		if not p^.aPrioriPPR_adjusted.readInConfigFile then
+			p^.adjustedValues := false;
 	end;
 	
 	procedure DemographicRegimeSettings_saveAdjustedValues (p: pStructDemographicRegimeSettings);
@@ -358,6 +377,8 @@ uses
 		pIn^.aPrioriPPR.copyMeTo (pOut^.aPrioriPPR);
 		for ind := 0 to kMaxNbChildren do
 			pOut^.aPrioriPPR.value[ind] := pIn^.aPrioriPPR.value[ind];
+		pIn^.aPrioriPPR_adjusted.copyMeTo (pOut^.aPrioriPPR_adjusted);
+		pOut^.adjustedValues := pIn^.adjustedValues;	{a copied cohort keeps the state of its adjusted values}
 		
 		for edLevel1 := low (EduLevels) to high (EduLevels) do begin
 			for aSex := low(Sex) to high(Sex) do
@@ -388,6 +409,7 @@ uses
 		p^.pCurrUnionInfo := @p^.nuptialityInfo;
 
 		p^.separationInfo.monthly_risk_separation := SetLengthDoubleZero (kMaxDurationUnionInMonths+1);
+		p^.separationInfo.freqSeparation_result := kNotDefined;
 		
 		p^.temporary_sterility := SetLengthDoubleZero (kMaxMonthTemporarySterility+1);
 
@@ -515,13 +537,16 @@ uses
 
 		init_temporary_sterility (p, p^.dp[amenorrhea_alpha].value, p^.dp[amenorrhea_beta].value);
 
-		if p^.aPrioriPPR_adjusted.value[0] = 0 then begin
+		if (p^.aPrioriPPR_adjusted.value[0] = 0) and (not p^.aPrioriPPR_adjusted.readInConfigFile)
+				and (not p^.adjustedValues) then begin
 			for ind := 0 to kMaxNbChildren do
 				p^.aPrioriPPR_adjusted.value[ind] := p^.aPrioriPPR.value[ind];
 			p^.adjustedValues := false;
 		end else begin
 			p^.adjustedValues := true;
 		end;
+		{the tables of the regime that a settings file gives in place of the ones built above}
+		applyRegimeTableOverrides (p);
 	end;
 
 	procedure DemographicRegimeSettings_initFec (randomGenerator: TRandomNumberGenerator;							
@@ -533,20 +558,17 @@ uses
 		idWoman: longint;
 		ind: longint;
 		objUnionTable: TUnionTable;
-		arrayChildren: arrayOfInfoChild;
 
 	begin
 		idWoman := 0;
-		CreateArrayChildren(arrayChildren{%H-});
 		objUnionTable := TUnionTable.Create();
 		objUnionTable.Init();
 		if indThread <> kNotDefined then
 			memoWriteLn(['init cohort ', p^.yearOfBirth.value, ', thread: ', indThread])
 		else
 			memoWriteLn(['init cohort ', p^.yearOfBirth.value]);
-		calcFecGenNuptMas(randomGenerator, p, nil, objUnionTable, not readState, idWoman, arrayChildren, true);
+		calcFecGenNuptMas(randomGenerator, p, nil, objUnionTable, not readState, idWoman, true);
 		objUnionTable.Destroy();
-		DestroyArrayChildren(arrayChildren);
 	end;
 
 	procedure DemographicRegimeSettings_initOne (
@@ -582,7 +604,10 @@ uses
 	begin
 	end;
 		
-	procedure DemographicRegimeSettings__interpolate (p: pStructDemographicRegimeSettings; setInterpolated: boolean = true);
+	procedure DemographicRegimeSettings__interpolate (p: pStructDemographicRegimeSettings);
+	{The values asked for of a cohort between two cohorts of the cohort file, interpolated from them,
+	 before the searches. The adjusted values are interpolated after the searches, once, by
+	 DemographicRegimeSettings__interpolateAdjusted.}
 	var
 		pFrom, pUntil: pStructDemographicRegimeSettings;
 		mult: double;
@@ -603,7 +628,8 @@ uses
 		end;
 		
 	begin
-		if not p^.toBeInterpolated then exit;
+		{the cohorts read in the cohort file keep their own values}
+		if p^.readInConfig then exit;
 		with g_pCOHORT_COLLECTION^ do begin
 			pFrom := data[p^.interpolate_from];
 			pUntil := data[p^.interpolate_until];
@@ -611,7 +637,9 @@ uses
 		mult := (p^.yearOfBirth.value - pFrom^.yearOfBirth.value) / (pUntil^.yearOfBirth.value - pFrom^.yearOfBirth.value);
 		
 		for pfd := low(paramDemReg_double) to high(paramDemReg_double) do begin
-			p^.dp[pfd].value := vInterp (pFrom^.dp[pfd].value, pUntil^.dp[pfd].value);
+			{the adjusted separation is interpolated after the searches}
+			if (pfd <> freqSeparationFirstIteration) then
+				p^.dp[pfd].value := vInterp (pFrom^.dp[pfd].value, pUntil^.dp[pfd].value);
 		end;
 
 		for pfl := low(paramDemReg_longint) to high(paramDemReg_longint) do begin
@@ -626,14 +654,6 @@ uses
 		
 		for ind := 0 to kMaxNbChildren do
 			p^.aPrioriPPR.value[ind] := vInterp (pFrom^.aPrioriPPR.value[ind], pUntil^.aPrioriPPR.value[ind]);
-		
-		for ind := 0 to kMaxNbChildren do
-			p^.aPrioriPPR_adjusted.value[ind] := vInterp (pFrom^.aPrioriPPR_adjusted.value[ind], pUntil^.aPrioriPPR_adjusted.value[ind]);
-
-        adjustContraception (p);
-
-		for ind := 0 to kMaxNbChildren do
-			p^.aPrioriPPR_result.value[ind] := vInterp (pFrom^.aPrioriPPR_result.value[ind], pUntil^.aPrioriPPR_result.value[ind]);
 		
 		for edLevel1 := eduLow to eduHigh do
 			for vSex := man to woman do
@@ -653,8 +673,54 @@ uses
 						pFrom^.eduEgoPartnerChildren [edLevel1, edLevel2, edLevel3].value,
 						pUntil^.eduEgoPartnerChildren [edLevel1, edLevel2, edLevel3].value);
 
-		if setInterpolated then p^.toBeInterpolated := false;
+		p^.toBeInterpolated := false;
 		p^.readInConfig := false;
+	end;
+
+	procedure DemographicRegimeSettings__interpolateAdjusted (p: pStructDemographicRegimeSettings);
+	{The adjusted values of a cohort between two cohorts of the cohort file, interpolated from them once
+	 their searches are over, and what the searches make of them for a cohort of the file: the stopping
+	 contraception from the adjusted parity progression ratios, and the separation table from the adjusted
+	 proportion of unions ending in separation. Until November 2026 the cohorts in between kept the
+	 separation table of the proportion asked for, which is lower than the adjusted one, since death and
+	 widowhood also end unions.}
+	var
+		pFrom, pUntil: pStructDemographicRegimeSettings;
+		mult: double;
+		ind: longint;
+
+		function vInterp (vFrom, vUntil: double): double;
+		begin
+			vInterp := vFrom + (vUntil - vFrom) * mult;
+		end;
+
+	begin
+		if p^.readInConfig then exit;
+		with g_pCOHORT_COLLECTION^ do begin
+			pFrom := data[p^.interpolate_from];
+			pUntil := data[p^.interpolate_until];
+		end;
+		mult := (p^.yearOfBirth.value - pFrom^.yearOfBirth.value) / (pUntil^.yearOfBirth.value - pFrom^.yearOfBirth.value);
+
+		for ind := 0 to kMaxNbChildren do
+			p^.aPrioriPPR_adjusted.value[ind] := vInterp (pFrom^.aPrioriPPR_adjusted.value[ind], pUntil^.aPrioriPPR_adjusted.value[ind]);
+		for ind := 0 to kMaxNbChildren do
+			p^.aPrioriPPR_result.value[ind] := vInterp (pFrom^.aPrioriPPR_result.value[ind], pUntil^.aPrioriPPR_result.value[ind]);
+		p^.dp[freqSeparationFirstIteration].value :=
+				vInterp (pFrom^.dp[freqSeparationFirstIteration].value, pUntil^.dp[freqSeparationFirstIteration].value);
+
+		adjustContraception (p);
+
+		{The adjusted separation is used only when the two cohorts of the file around this one have one. With
+		 SEP_TARGET off, or a separation of 0 or 1, the search leaves it at zero, the cohorts of the file keep
+		 the separation asked for, and so does this one. A separation risk given as a table in the settings
+		 file is used as it is, as findCorrectPropSeparation does.}
+		if g_GENPARAM.SEP_TARGET.value and (not tableOverridden ('SEPARATION_RISK'))
+				and (pFrom^.dp[freqSeparationFirstIteration].value > 0)
+				and (pUntil^.dp[freqSeparationFirstIteration].value > 0) then begin
+			calcSeparation (p^.dp[freqSeparationFirstIteration].value, p^.separationInfo);
+			p^.separationInfo.freqSeparation_adjusted := p^.dp[freqSeparationFirstIteration].value;
+		end;
 	end;
 	
 	procedure DemographicRegimeSettings_destroy (var p: pStructDemographicRegimeSettings);
@@ -1005,7 +1071,11 @@ uses
 		disposeMotherhood_DemReg;
 	end;
 
-	procedure DemRegimeCollection_interpolate (setInterpolated: boolean = true);
+	procedure DemRegimeCollection_interpolate;
+	{The values asked for of the cohorts between those of the cohort file, and the number of women of
+	 every cohort scaled to NUMBER_WOMEN, before the searches. The cohorts in between are told apart by
+	 readInConfig, which only the cohorts of the file have, rather than by the mark toBeInterpolated,
+	 which the first run cleared and nothing set again (KF-240).}
 	var
 		ind: longint;
 		minNumberWomen, mothersBridesMultiplier: double;
@@ -1016,14 +1086,14 @@ uses
 			begin
 				minNumberWomen := power(10, 100);
 				for ind := 0 to nCohorts do
-					if not data[ind]^.toBeInterpolated then
+					if data[ind]^.readInConfig then
 					begin
 						if (data[ind]^.lp[nWomenPar].value < minNumberWomen) then
 							minNumberWomen := data[ind]^.lp[nWomenPar].value;
 					end;
 				for ind := 0 to nCohorts do
-					if data[ind]^.toBeInterpolated then
-						DemographicRegimeSettings__interpolate (data[ind], setInterpolated);
+					if not data[ind]^.readInConfig then
+						DemographicRegimeSettings__interpolate (data[ind]);
 				mothersBridesMultiplier := g_GENPARAM.RUNTIME[cmd_numberWomen].value / minNumberWomen;
 				for ind := 0 to nCohorts do
 					{Adjust the number of women using the parameter 'cmd_numberWomen' in 'low level options' panel
@@ -1031,6 +1101,18 @@ uses
 					data[ind]^.lp[nWomenPar].value := trunc (data[ind]^.lp[nWomenPar].value * mothersBridesMultiplier);
 			end;
 		end;
+	end;
+
+	procedure DemRegimeCollection_interpolateAdjusted;
+	{the adjusted values of the cohorts between those of the cohort file, after the searches}
+	var
+		ind: longint;
+	begin
+		with g_pCOHORT_COLLECTION^ do
+			if nCohorts > 0 then
+				for ind := 0 to nCohorts do
+					if not data[ind]^.readInConfig then
+						DemographicRegimeSettings__interpolateAdjusted (data[ind]);
 	end;
 	
 	procedure DemRegimeCollection_init (randomGenerator: TRandomNumberGenerator);
@@ -1074,9 +1156,17 @@ uses
 				firstCohort := g_GENPARAM.RUNTIME[cmd_firstCohort].value;
 				lastCohort := g_GENPARAM.RUNTIME[cmd_firstCohort].value;
 			end;
+			{The order of the start-up. First the values asked for of the cohorts between those of the
+			 file are interpolated, and every cohort gets its tables: the searches of the cohorts of the
+			 file need the cohorts in between already, since the husband of a woman of the search is often
+			 of one of them, and his death is drawn from the mortality of his own cohort. Then the searches
+			 of the cohorts of the file, for the adjusted ratios and the adjusted separation. Then the
+			 adjusted values of the cohorts in between are interpolated from their results. Each value is
+			 interpolated once. Before November 2026 every value was interpolated twice, before the searches
+			 and after them.}
 			if nCohorts >= 0 then
 			begin
-				DemRegimeCollection_interpolate (false);
+				DemRegimeCollection_interpolate;
 				for ind := 0 to nCohorts do begin
 					DemographicRegimeSettings_initMain (data[ind], firstCohort + ind);
 					{The cumulative education distributions the three sampling routines read are
@@ -1138,7 +1228,7 @@ uses
 				g_silentMode := false;
 			end;
 			
-			DemRegimeCollection_interpolate;
+			DemRegimeCollection_interpolateAdjusted;
 		end; {g_pCOHORT_COLLECTION^}
 		if g_GENPARAM.MULTITHREADING.value and g_GENPARAM.MULTITHREADING_INIT.value then begin
 			setLength (initThreads{%H-}, 0);
@@ -1338,12 +1428,16 @@ uses
 		aLine: ansistring;
         nLines: longint;
 		pDemReg: pStructDemographicRegimeSettings;
-		lastPPR: longint = 0;
-		lastPPR_adjusted: longint = 0;
-		lastEffStopping: longint = 0;
-		lastEffSpacing: longint = 0;
-		lastMeanTimeSpacing: longint = 0;
-		
+		{-1 means that the cohort file has no column for that vector, so its tail is left as
+		 inherited from the main settings; otherwise the highest cell supplied}
+		lastPPR: longint = -1;
+		lastPPR_adjusted: longint = -1;
+		lastEffStopping: longint = -1;
+		lastEffSpacing: longint = -1;
+		lastMeanTimeSpacing: longint = -1;
+		nColumns: longint = 0;			{the number of columns the header names}
+		columnsSeen: string = '|';		{the names already met in the header}
+
 		function ProcessFirstLine ( aLine: ansistring ): boolean;
 		var
 			pfd: paramDemReg_double; // we repeat the declaration otherwise it does not compile !!
@@ -1352,6 +1446,21 @@ uses
 			snum: string;
 			pFirstDemReg: pStructDemographicRegimeSettings;
 			label nextWord;
+
+			{Is the position a column name gives inside the table it will index?}
+			function positionInTable (kind: posValueType; ind: longint): boolean;
+			begin
+				case kind of
+					ppr:					result := (ind >= 0) and (ind <= high (pFirstDemReg^.aPrioriPPR.value));
+					ppr_adjusted:			result := (ind >= 0) and (ind <= high (pFirstDemReg^.aPrioriPPR_adjusted.value));
+					effStopping:			result := (ind >= 0) and (ind <= high (pFirstDemReg^.effStopping.value));
+					effSpacing:				result := (ind >= 0) and (ind <= high (pFirstDemReg^.effSpacing.value));
+					meanWaitingTimeSpacing:	result := (ind >= 0) and (ind <= high (pFirstDemReg^.meanTimeSpacing.value));
+				else
+					result := true;
+				end;
+			end;
+
 		begin
 			ProcessFirstLine := FALSE;
 			pFirstDemReg := DemRegimeCollection_first; // this one has all the labels for reading the header
@@ -1363,6 +1472,15 @@ uses
 			n := 2;
 			s := ExtractWord (n, aLine, tabSet);
 			while (s <> '') do begin
+				if (n > maxValuePos) then begin
+					writeAndWaitConst(['===> ERROR: the cohort file has more than ', maxValuePos, ' columns']);
+					exit;
+				end;
+				if (Pos ('|' + s + '|', columnsSeen) > 0) then begin
+					writeAndWaitConst(['===> ERROR: the column ', s, ' appears twice in the cohort file']);
+					exit;
+				end;
+				columnsSeen := columnsSeen + s + '|';
 
 				for pfd := low(paramDemReg_double) to high(paramDemReg_double) do begin
 					if ( s = pFirstDemReg^.dp[pfd].name ) then begin
@@ -1484,10 +1602,16 @@ uses
 					exit;
 				end;
 
+				{reached only by the columns of the tables, which carry a position}
+				if not positionInTable (posValues [n].pv, posValues [n].posTable) then begin
+					writeAndWaitConst(['===> ERROR: the column ', s, ' of the cohort file names a position outside its table']);
+					exit;
+				end;
 				nextWord:
 					Inc (n);
 					s := ExtractWord (n, aLine, tabSet);
 			end;
+			nColumns := n - 1;
 			ProcessFirstLine := TRUE;
 		end; {ProcessFirstLine}
 	
@@ -1496,12 +1620,40 @@ uses
 			n: longint = 1;
 			year: longint;
 			resd: double;
+			nCells, nLastFilled, indChar: longint;
+			cellEmpty: boolean;
+			firstEmpty: longint;
 			
 		begin
 			processValuesLine := FALSE;
 			s := ExtractWord (n, aLine, tabSet);
 			val (s, year, code);
 			if not checkCode ( aLine, code ) then exit;
+			nCells := 1;
+			nLastFilled := 0;
+			firstEmpty := 0;
+			cellEmpty := true;
+			for indChar := 1 to length (aLine) do begin
+				if aLine [indChar] = #9 then begin
+					if cellEmpty and (firstEmpty = 0) then firstEmpty := nCells;
+					if not cellEmpty then nLastFilled := nCells;
+					Inc (nCells);
+					cellEmpty := true;
+				end else if not (aLine [indChar] in [' ', #13]) then
+					cellEmpty := false;
+			end;
+			if cellEmpty and (firstEmpty = 0) then firstEmpty := nCells;
+			if not cellEmpty then nLastFilled := nCells;
+			if (firstEmpty > 0) and (firstEmpty <= nColumns) and (firstEmpty < nLastFilled) then begin
+				writeAndWaitConst(['===> ERROR: cohort ', year, ': the cell of column ', firstEmpty,
+						' is empty; a cell of the cohort file cannot be left empty']);
+				exit;
+			end;
+			if nLastFilled < nColumns then begin
+				writeAndWaitConst(['===> ERROR: cohort ', year, ': ', nLastFilled, ' values for the ', nColumns,
+						' columns of the cohort file (the cohort included)']);
+				exit;
+			end;
 
 			pDemReg := DemRegimeCollection_addCohort ( year );
 				
@@ -1511,40 +1663,91 @@ uses
 
 				val (s, resd, code);
 				if not checkCode ( s, code ) then exit;
+				if (n > nColumns) then begin
+					writeAndWaitConst(['===> ERROR: cohort ', year, ': more values than columns in the cohort file']);
+					exit;
+				end;
 
+				{The values of the cohort file that are not scalar parameters had no test at all: a NaN, a
+				 negative proportion or a probability above 1 was stored as it came. The limits are
+				 those of the dialog. The scalar parameters are tested below with their own range.}
+				if IsNan (resd) or IsInfinite (resd) then begin
+					writeAndWaitConst(['===> ERROR: cohort ', year, ', column ', n, ': ', s, ' is not a finite number']);
+					exit;
+				end;
+				if (posValues [n].pv in [ppr, ppr_adjusted]) and ((resd < kMinPPR) or (resd > kMaxPPR)) then begin
+					writeAndWaitConst(['===> ERROR: cohort ', year, ', column ', n, ': the parity progression ratio ', resd,
+							' lies outside ', kMinPPR, ' to ', kMaxPPR]);
+					exit;
+				end;
+				if (posValues [n].pv in [effStopping, effSpacing])
+						and ((resd < kMinContraceptionProp) or (resd > kMaxContraceptionProp)) then begin
+					writeAndWaitConst(['===> ERROR: cohort ', year, ', column ', n, ': the proportion ', resd,
+							' lies outside ', kMinContraceptionProp, ' to ', kMaxContraceptionProp]);
+					exit;
+				end;
+				if (posValues [n].pv = meanWaitingTimeSpacing)
+						and ((resd < kMinWaitingTimeYears) or (resd > kMaxWaitingTimeYears)) then begin
+					writeAndWaitConst(['===> ERROR: cohort ', year, ', column ', n, ': the waiting time ', resd,
+							' lies outside ', kMinWaitingTimeYears, ' to ', kMaxWaitingTimeYears, ' years']);
+					exit;
+				end;
+				if (posValues [n].pv in [eduOwn, eduPartner, eduChildren]) and ((resd < 0) or (resd > 1)) then begin
+					writeAndWaitConst(['===> ERROR: cohort ', year, ', column ', n, ': the education probability ', resd,
+							' lies outside 0 to 1']);
+					exit;
+				end;
 				case posValues [n].pv of
 					pfk_double: begin
+						{the value is held to the range of the parameter, as in a configuration file}
+						if pDemReg^.dp[paramDemReg_double (posValues [n].posTable)].outOfRange (resd) then
+							with pDemReg^.dp[paramDemReg_double (posValues [n].posTable)] do begin
+								writeAndWaitConst(['===> ERROR: cohort ', year, ': ', name, ' = ', resd,
+										' lies outside the range this parameter accepts, ', minValue, ' to ', maxValue]);
+								exit;
+							end;
 						pDemReg^.dp[paramDemReg_double (posValues [n].posTable)].value := resd;
 						pDemReg^.dp[paramDemReg_double (posValues [n].posTable)].readInConfigFile := true;
 					end;
 					pfk_longint: begin
+						with pDemReg^.lp[paramDemReg_longint (posValues [n].posTable)] do begin
+							if (frac (resd) <> 0) then begin
+								writeAndWaitConst(['===> ERROR: cohort ', year, ': ', name, ' = ', resd, ' must be a whole number']);
+								exit;
+							end;
+							if outOfRange (resd) then begin
+								writeAndWaitConst(['===> ERROR: cohort ', year, ': ', name, ' = ', resd,
+										' lies outside the range this parameter accepts, ', minValue, ' to ', maxValue]);
+								exit;
+							end;
+						end;
 						pDemReg^.lp[paramDemReg_longint (posValues [n].posTable)].value := trunc (resd);
 						pDemReg^.lp[paramDemReg_longint (posValues [n].posTable)].readInConfigFile := true;
 					end;
 					ppr: begin
 						pDemReg^.aPrioriPPR.value [posValues [n].posTable] := resd;
 						pDemReg^.aPrioriPPR.readInConfigFile := true;
-						lastPPR := posValues [n].posTable;
+						lastPPR := max (lastPPR, posValues [n].posTable);	{the highest cell, whatever the order of the columns}
 					end;
 					ppr_adjusted: begin
 						pDemReg^.aPrioriPPR_adjusted.value [posValues [n].posTable] := resd;
 						pDemReg^.aPrioriPPR_adjusted.readInConfigFile := true;
-						lastPPR_adjusted := posValues [n].posTable;
+						lastPPR_adjusted := max (lastPPR_adjusted, posValues [n].posTable);	{the highest cell, whatever the order of the columns}
 					end;
 					effStopping: begin
 						pDemReg^.effStopping.value [posValues [n].posTable] := resd;
 						pDemReg^.effStopping.readInConfigFile := true;
-						lastEffStopping := posValues [n].posTable;
+						lastEffStopping := max (lastEffStopping, posValues [n].posTable);	{the highest cell, whatever the order of the columns}
 					end;
 					effSpacing: begin
 						pDemReg^.effSpacing.value [posValues [n].posTable] := resd;
 						pDemReg^.effSpacing.readInConfigFile := true;
-						lastEffSpacing := posValues [n].posTable;
+						lastEffSpacing := max (lastEffSpacing, posValues [n].posTable);	{the highest cell, whatever the order of the columns}
 					end;
 					meanWaitingTimeSpacing: begin
 						pDemReg^.meanTimeSpacing.value [posValues [n].posTable] := resd;
 						pDemReg^.meanTimeSpacing.readInConfigFile := true;
-						lastMeanTimeSpacing := posValues [n].posTable;
+						lastMeanTimeSpacing := max (lastMeanTimeSpacing, posValues [n].posTable);	{the highest cell, whatever the order of the columns}
 					end;
 					eduOwn: begin
 						pDemReg^.eduEgo [EduLevels(dPos (posValues [n].posTable, 2)), Sex(dPos (posValues [n].posTable, 1))].value := resd;
@@ -1575,21 +1778,30 @@ uses
 		var
 			ind: longint;
 		begin
-			for ind := lastPPR + 1 to kMaxNbChildren do begin
-				pDemReg^.aPrioriPPR.value [ind] := pDemReg^.aPrioriPPR.value [ind - 1];
-			end;
-			for ind := lastPPR_adjusted + 1 to kMaxNbChildren do begin
-				pDemReg^.aPrioriPPR_adjusted.value [ind] := pDemReg^.aPrioriPPR_adjusted.value [ind - 1];
-			end;
-			for ind := lastEffStopping + 1 to kMaxIndBirthIntervals do begin
-				pDemReg^.effStopping.value [ind] := pDemReg^.effStopping.value [ind - 1];
-			end;
-			for ind := lastEffSpacing + 1 to kMaxIndBirthIntervals do begin
-				pDemReg^.effSpacing.value [ind] := pDemReg^.effSpacing.value [ind - 1];
-			end;
-			for ind := lastMeanTimeSpacing + 1 to kMaxIndBirthIntervals do begin
-				pDemReg^.meanTimeSpacing.value [ind] := pDemReg^.meanTimeSpacing.value [ind - 1];
-			end;
+			{a vector is extended from its highest supplied cell only when the cohort file has
+			 columns for it; with none, the vector inherited from the main settings is left as it is.
+			 Before, every last* started at 0, so cell 0 was repeated through the whole of each vector the
+			 file did not contain.}
+			if (lastPPR >= 0) then
+				for ind := lastPPR + 1 to kMaxNbChildren do begin
+					pDemReg^.aPrioriPPR.value [ind] := pDemReg^.aPrioriPPR.value [ind - 1];
+				end;
+			if (lastPPR_adjusted >= 0) then
+				for ind := lastPPR_adjusted + 1 to kMaxNbChildren do begin
+					pDemReg^.aPrioriPPR_adjusted.value [ind] := pDemReg^.aPrioriPPR_adjusted.value [ind - 1];
+				end;
+			if (lastEffStopping >= 0) then
+				for ind := lastEffStopping + 1 to kMaxIndBirthIntervals do begin
+					pDemReg^.effStopping.value [ind] := pDemReg^.effStopping.value [ind - 1];
+				end;
+			if (lastEffSpacing >= 0) then
+				for ind := lastEffSpacing + 1 to kMaxIndBirthIntervals do begin
+					pDemReg^.effSpacing.value [ind] := pDemReg^.effSpacing.value [ind - 1];
+				end;
+			if (lastMeanTimeSpacing >= 0) then
+				for ind := lastMeanTimeSpacing + 1 to kMaxIndBirthIntervals do begin
+					pDemReg^.meanTimeSpacing.value [ind] := pDemReg^.meanTimeSpacing.value [ind - 1];
+				end;
 			// nWomen is now the same than nEgo (proportional to the number of births in the population)
 			if not pDemReg^.lp[nWomenPar].readInConfigFile then
 				pDemReg^.lp[nWomenPar].value := pDemReg^.lp[nEgoPar].value;
@@ -1624,6 +1836,11 @@ uses
 			numYear := 1;
 			firstYear := res;
 			previousYear := firstYear;
+		end else begin
+			{A file with the header alone, or with an empty line after it, went on with the first
+			 year and the number of years not set.}
+			writeAndWaitConst(['===> ERROR: the cohort file ', fileName, ' has no cohort on the line after its header']);
+			goto onExit;
 		end;
         //.. then the rest of years
 		while not eof (f.fileHandle) do begin
@@ -1739,7 +1956,8 @@ onExit:
 		outFile.Destroy;
  	end;
 	
-	procedure DemRegimeCollection_writeData (cohorts: boolean; fileNameWithPath: string = ''; removeOptional: boolean = true);
+	procedure DemRegimeCollection_writeData (cohorts: boolean; fileNameWithPath: string = ''; removeOptional: boolean = true;
+				onlyCohortsRead: boolean = false);	{true for a cohort file, which has only the cohorts read, not the interpolated ones}
 	var
 		outFile: TFileType;
 		
@@ -1796,8 +2014,7 @@ onExit:
 		cWriteLn (outFile);
 
 		for ind := 0 to g_pCOHORT_COLLECTION^.nCohorts do begin
-			if not g_GENPARAM.CREATE_COHORT_FILE.value or
-				(g_pCOHORT_COLLECTION^.data[ind]^.readInConfig and g_GENPARAM.CREATE_COHORT_FILE.value) then
+			if not onlyCohortsRead or g_pCOHORT_COLLECTION^.data[ind]^.readInConfig then
 				DemographicRegimeSettings_dumpData (g_pCOHORT_COLLECTION^.data[ind], outFile, removeOptional);
 		end;
 
@@ -1820,7 +2037,8 @@ onExit:
 	var
 		nYears, indCohort, ind: longint;
 	begin
-		if length ({%H-}a) > 0 then exit;
+	{a is an out parameter: the compiler empties it on entry, so the test above was always false and the years are always computed again}
+	a := nil;	{already so; said here so that the compiler sees a set before setLength}
 		nYears := 0;
 		for indCohort := 0 to (g_pCOHORT_COLLECTION^.nCohorts) do begin
 			if g_pCOHORT_COLLECTION^.data[indCohort]^.readInConfig then

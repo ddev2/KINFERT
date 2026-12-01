@@ -1,0 +1,21 @@
+! RVC: test file for the R reader and the R validation of the inheritance shares
+FILENAME=RVC
+FIRST_COHORT=2000
+LAST_COHORT=2000
+NWOMEN=3000
+NEGO=1000
+FERTILITY=ON
+KINSHIP=ON
+EDUCATION=0
+INHERITANCE=ON
+FIND_HEIRS=ON
+FIND_DECEDENTS=ON
+COUNTRY_INHERITANCE_RULES=1
+OUTPUT_KINTYPES=ego,partner,child,grand child,great grand child,father,mother,sibling,niece-nephew,grand niece-nephew,great grand niece-nephew,grand father,grand mother,aunt-uncle,first cousin,first cousin once removed,first cousin twice removed,first cousin thrice removed,great grand father,great grand mother,grand aunt-uncle,great first cousin once removed,second cousin,second cousin once removed,second cousin twice removed,non-bio
+OUTPUT_INDIVIDUAL_KINSHIP_INFO=ON
+KINSHIP_INDIV_FORMAT=0
+OUTPUT_FIELDS=Year birth,Year birth float,Year death float,Number children,age at death,age at union,age end union,cause end union,heirs,id heirs,share heirs,kintype heirs,decedents,id decedents,share inheritance,kintype decedents
+ZIP_INDIVIDUAL=OFF
+MULTITHREADING=OFF
+INIT_RANDOM_NUMBERS=ON
+OPTIMAL_TREES=200

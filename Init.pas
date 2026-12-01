@@ -39,7 +39,7 @@ uses
 	{EducationalLevel is here, in the implementation, not in the interface above: Init needs only
 	 reportEduDataSource, at the end of initParams, and the interface of Init says nothing about
 	 education.}
-	FertilityRuntime, EducationalLevel;
+	FertilityRuntime, EducationalLevel, ReadCmdFileUnit;
 var
 	memoryAllocated: boolean = FALSE;
 		
@@ -223,21 +223,7 @@ var
 			nInheritances_2 := 0;
 			setLength (inheritances_2, 0);			
 			inKinSet := false;
-{$IFDEF addOldUnionType}
-			for i := 1 to kMaxNbUnion do begin
-				ageUnion[i] := kNotDefined;
-				ageEndUnion[i] := kNotDefined;
-				partners[i] := nil;
-				endOfPartnership[i] := no_union;
-			end;
-{$ENDIF}
 			UList := nil;
-{$IFDEF OLDCHILDRENLIST}
-			nbChildren := 0;
-			for i:= 1 to kMaxNbChildren do begin
-				children[i] := nil;
-			end;
-{$ENDIF}
 			childrenList := TChildList.Create();
 			father := nil;
 			mother := nil;
@@ -316,7 +302,6 @@ var
 	procedure initRuntime ();
 		procedure initRuntimeValues;
 		begin
-			g_GENPARAM.RUNTIME[gBootstrap_nRuns].value := 1;
 			g_GENPARAM.RUNTIME[nStepsUnion_mean].value := 1;
 			g_GENPARAM.RUNTIME[nStepsUnion_prop].value := 1;
 			g_GENPARAM.RUNTIME[nStepsUnion_Dev].value := 1;
@@ -341,7 +326,6 @@ var
 		if g_GENPARAM.memoryAllocatedPIN <> kMemoryAllocatedPIN then begin
 
 			{============ NUMBER AND TYPES OF RUNS =============}
-			g_GENPARAM.RUNTIME[gBootstrap_nRuns] := LongintName.Create(1, 'BOOTSTRAP_NRUNS', 'Number of runs (for bootstrapping purpose)', g_GENPARAM.listOfParams);
 			g_GENPARAM.RUNTIME[nStepsUnion_mean] := LongintName.Create(1, 'NSTEP_UNION_MEAN',
 				'Number of steps for mean age at union' + LineEnding +
 				'(taking extreme values between MEAN_AGE_UNION and MEAN_AGE_UNION_HIGH)', g_GENPARAM.listOfParams); {Change age at union}
@@ -352,7 +336,7 @@ var
 				'Number of steps for standard deviation of age at union' + LineEnding +
 				'(taking values between 0.5 and 1.5 time STD_DEV_AGE_UNION)', g_GENPARAM.listOfParams); {For variable union standard deviation if > 1}
 			g_GENPARAM.RUNTIME[nStepsAmeno] := LongintName.Create(1, 'NSTEP_AMENORRHEA',
-				'Number of steps for amenorrhea, taking values from 0 to the value in AMENO_ALPHA', g_GENPARAM.listOfParams);
+				'Number of steps for amenorrhea, taking values of alpha from AMENO_ALPHA to AMENO_ALPHA_HIGH', g_GENPARAM.listOfParams);
 			g_GENPARAM.RUNTIME[nStepsContrFert] := LongintName.Create(1, 'NSTEP_CONTRACEPTION',
 				'Number of steps for contraception within union,' + LineEnding +
 				'taking values from 0 to the value of (1-APRIORI_PPR) for each order', g_GENPARAM.listOfParams);
@@ -385,9 +369,12 @@ var
 				'Minimum age of women for the fertility survey file', g_GENPARAM.listOfParams);
 			g_GENPARAM.outputs_fmt[res_fertSurvey_ageMax] := LongintName.Create(50, 'FERT_SURVEY_MAX',
 				'Maximum age of women for the fertility survey file', g_GENPARAM.listOfParams);
+			{the comment said logical threads, but the default has always been the physical cores}
 			g_GENPARAM.outputs_fmt[res_maxThreads] := LongintName.Create(gNumCoresForMultiThreading, 'MAX_THREADS',
-				'Maximum number of threads used by the application' + LineEnding +
-				'(the default value is the number of logical threads on this computer)', g_GENPARAM.listOfParams);
+				'Maximum number of threads used by the application, with FORCE_NUM_THREADS' + LineEnding +
+				'(the default value is the number of physical cores of this computer, not the number of' + LineEnding +
+				'logical processors, which is twice as large with hyperthreading and slower for this program)', g_GENPARAM.listOfParams);
+
 		end;
 		initRuntimeValues;
 	end;
@@ -410,6 +397,20 @@ var
 
 	end;
 
+// ==> Claude level 5  KF-085 KF-086 KF-087 KF-088 KF-089 KF-090 KF-091 KF-092 CHECK-MEDIUM
+//   KF-085: Options: what the program runs
+//   KF-086: Options: the fertility model
+//   KF-087: Options: unions
+//   KF-088: Options: the seven steps
+//   KF-089: Options: education, the five modes
+//   KF-090: Options: kinship, inheritance, individual formats
+//   KF-091: Options: output and files
+//   KF-092: Options: threads, random numbers, debug
+//   The tests of every option family, one family per item (what the program runs; the fertility
+//   model; unions; the seven steps; education; kinship, inheritance and individual formats; output
+//   and files; threads, random numbers and debug). Run each option on and off and compare with the
+//   reference runs; the options are created in this routine.
+// <== Claude end
 	procedure initGeneralCmd;
 	var
 		stdFieldSet: FieldSetType;
@@ -427,7 +428,6 @@ var
 			g_GENPARAM.motherAlgorithm.value := mother_KINFERT;
 			g_GENPARAM.CAMSIM_1993_ANY_AGE_UNION.value := TRUE;
 
-			g_GENPARAM.DUMP.value := TRUE;
 			g_GENPARAM.DUMPALL.value := FALSE;
 			g_GENPARAM.ZIP_INDIVIDUAL.value := TRUE;
 			g_GENPARAM.SAVE_LOG.value := TRUE;
@@ -437,11 +437,9 @@ var
 			g_GENPARAM.MULTITHREADING_INITMOTHERHOOD.value := TRUE;
 			g_GENPARAM.MULTITHREADING_SIMKIN.value := TRUE;
 			g_GENPARAM.FORCE_NUM_THREADS.value := FALSE;
-			g_GENPARAM.USE_ARRAY_CHILDREN.value := FALSE;
 			g_GENPARAM.MODEGO.value := 200;
 			g_GENPARAM.OPTIMAL_TREES.value := 200;
 			g_GENPARAM.DUMPALLCOHORTS.value := FALSE;
-			g_GENPARAM.CREATE_COHORT_FILE.value := FALSE;
 			g_GENPARAM.DETAILED_COHORT_DATA.value := FALSE;
 			g_GENPARAM.WRITE_ADJUSTED_VALUES.value := TRUE;
 			g_GENPARAM.WRITE_FOLDER.value := TRUE;
@@ -454,8 +452,9 @@ var
 			g_GENPARAM.STABLE_POPULATION.value := FALSE;
 			g_GENPARAM.PPR_TARGET.value := TRUE;
 			g_GENPARAM.FORCE_PPR_TARGET.value := FALSE;
+			g_GENPARAM.PPR_ADJUST_METHOD.value := kPPRMethodByParity;
 			g_GENPARAM.SEP_TARGET.value := TRUE;
-			g_GENPARAM.FORCE_SEP_ITER.value := TRUE;
+			g_GENPARAM.FORCE_SEP_ITER.value := FALSE;
 			g_GENPARAM.INIT_RANDOM_NUMBERS.value := TRUE;
 			g_GENPARAM.OUTPUT_INDIVIDUAL_FERTILITY_INFO.value := FALSE;
 			g_GENPARAM.OUTPUT_INDIVIDUAL_FERTILITY_INFO_EXTENDED.value := FALSE;
@@ -463,24 +462,23 @@ var
 			g_GENPARAM.OUTPUT_INDIVIDUAL_AGE_FLOAT.value := TRUE;
 			g_GENPARAM.NON_BIO_KIN.value := FALSE;
 			g_GENPARAM.INHERITANCE.value := FALSE;
-			g_GENPARAM.PARTNER_FIRST_HEIR.value := FALSE;
-			g_GENPARAM.PARTNER_FULL_HEIR.value := FALSE;
+			g_GENPARAM.FIND_HEIRS.value := TRUE;
+			g_GENPARAM.FIND_DECEDENTS.value := FALSE;
 			g_GENPARAM.PARTNER_DECEDENT.value := FALSE;
 			g_GENPARAM.ALL_EGO_PARTNERS_GENEALOGY.value := FALSE;
 			g_GENPARAM.OUTPUT_AGGREGATE_FERTILITY.value := TRUE;
 			g_GENPARAM.OUTPUT_AGGREGATE_KINSHIP.value := TRUE;
-			g_GENPARAM.OUTPUT_BOOTSTRAP_MULTIPLE_INDIV_FILES.value := TRUE;
 			g_GENPARAM.OUTPUT_EXCLUDE_ABORTION.value := TRUE;
 			g_GENPARAM.OUTPUT_FERT_SURVEY.value := FALSE;
 			g_GENPARAM.OUTPUT_SHORTFILENAME.value := TRUE;
 			g_GENPARAM.DEMOCARE_LARGE_FIELDS.value := FALSE;
+			g_GENPARAM.DEMOKIN_INPUT.value := FALSE;
+			g_GENPARAM.SOCSIM_INPUT.value := FALSE;
 			g_GENPARAM.DEBUG.value := gDebugSession;
 			g_GENPARAM.NEW_INIT_MOTHERHOOD.value := TRUE;
 
 			g_GENPARAM.DOCUMENTATION.value := '';
 			
-			g_GENPARAM.HEIRS_KINTYPES.value := gPossibleHeirs;
-			g_GENPARAM.DECEDENTS_KINTYPES.value := gPossibleDecedents;
 			g_GENPARAM.OUTPUT_KINTYPES.value := gStdKinSet;
 			g_GENPARAM.OUTPUT_KINTYPES_STD.value := gStdKinSet;
 			g_GENPARAM.OUTPUT_KINTYPES_DEMOCARE.value := gDemoCareKinSet;
@@ -508,7 +506,14 @@ var
 					'Values can be 0 (Ego genealogy), 1 (DemoCare), 2 (GEDCOM)',
 					g_GENPARAM.listOfParams);
 			g_GENPARAM.countryInheritance := CountryInheritanceName.Create(inher_Spain, 'COUNTRY_INHERITANCE_RULES',
-					'Values can be 0 (Spain), 1 (Other)',
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+//					'Values can be 0 (Spain, the common civil code), 1 (Catalonia). They decide the order of the' + LineEnding +
+//					'heirs and the place of the partner: after the ascendants in Spain, before them in Catalonia',
+					'Values can be 0 (Spain, the common civil code), 1 (Catalonia), 2 (Sweden), 3 (Akan, one' + LineEnding +
+					'successor in the mother''s line), 4 (Akan, the first category of the mother''s line shares' + LineEnding +
+					'equally). They decide the order of the heirs and the place of the partner: after the' + LineEnding +
+					'ascendants in Spain, before them in Catalonia, first in Sweden, never an heir among the Akan',
+// <<< Claude 2026-11-27 end
 					g_GENPARAM.listOfParams);
 			g_GENPARAM.motherAlgorithm := MotherAlgorithmName.Create(mother_KINFERT, 'MOTHER_ALGORITHM',
 					'Algorithm used to find the mother of a reference child, by name or by number:' + LineEnding +
@@ -522,8 +527,6 @@ var
 					'With MOTHER_ALGORITHM=CAMSIM_1993, draw the age at union of the mother without an upper bound (ON) or bounded by the age at childbearing selected (OFF). Read only by that algorithm',
 					g_GENPARAM.listOfParams);
 
-			g_GENPARAM.DUMP := BooleanName.Create(FALSE, 'DUMP',
-				'Write the main command file you can use as a basis', g_GENPARAM.listOfParams);
 			g_GENPARAM.DUMPALL := BooleanName.Create(FALSE, 'DUMPALL',
 					'Write a detailed config file, which includes all tables for the fertility model generated by the main input commands',
 					g_GENPARAM.listOfParams);
@@ -551,19 +554,14 @@ var
 			g_GENPARAM.FORCE_NUM_THREADS := BooleanName.Create(FALSE, 'FORCE_NUM_THREADS',
 					'Forces the application to use the maximum number of threads specified',
 					g_GENPARAM.listOfParams);
-			g_GENPARAM.USE_ARRAY_CHILDREN := BooleanName.Create(TRUE, 'USE_ARRAY_CHILDREN',
-					'Internals: optimization of malloc for the children list',
-					g_GENPARAM.listOfParams);
 			g_GENPARAM.MODEGO := LongintName.Create(200, 'MODEGO',
 					'Count step for visualizing ego simulation',
 					g_GENPARAM.listOfParams);
-			g_GENPARAM.OPTIMAL_TREES := LongintName.Create(1000, 'OPTIMAL_TREES',
+			g_GENPARAM.OPTIMAL_TREES := LongintName.Create(200, 'OPTIMAL_TREES',
 					'Number of trees for each thread, when doing multithreading',
 					g_GENPARAM.listOfParams);
 			g_GENPARAM.DUMPALLCOHORTS := BooleanName.Create(FALSE, 'DUMPALLCOHORTS',
 				'Write a file with demographic regime data for all cohorts', g_GENPARAM.listOfParams);
-			g_GENPARAM.CREATE_COHORT_FILE := BooleanName.Create(FALSE, 'CREATE_COHORT_FILE',
-				'Write a file with cohorts information, useful for the simulation config file (value for DEM_REG_FILENAME)', g_GENPARAM.listOfParams);
 			g_GENPARAM.DETAILED_COHORT_DATA := BooleanName.Create(FALSE, 'DETAILED_COHORT_DATA',
 				'Write a detailed file for each cohort', g_GENPARAM.listOfParams);
 			g_GENPARAM.WRITE_ADJUSTED_VALUES := BooleanName.Create(TRUE, 'WRITE_ADJUSTED_VALUES',
@@ -579,14 +577,18 @@ var
 			g_GENPARAM.FIXED_FERTILITY_VALUE := LongintName.Create(3, 'FIXED_FERTILITY_VALUE',
 				'Number of children with fixed fertility', g_GENPARAM.listOfParams);
 			g_GENPARAM.STABLE_POPULATION := BooleanName.Create(FALSE, 'STABLE_POPULATION',
-				'Each cohort simulated as stable population (fixed Demographic Regime)', g_GENPARAM.listOfParams);
+				'Inactive, kept for a later use: a run without a cohort file is a stable population', g_GENPARAM.listOfParams);
 			g_GENPARAM.PPR_TARGET := BooleanName.Create(TRUE, 'PPR_TARGET',
 				'PPR values are treated as targets (ON) or *a priori* one (OFF) for all cohorts', g_GENPARAM.listOfParams);
 			g_GENPARAM.FORCE_PPR_TARGET := BooleanName.Create(FALSE, 'FORCE_PPR_TARGET',
 				'Force PPT TARGET computation, even if we have adjusted values in the configuration file', g_GENPARAM.listOfParams);
+			g_GENPARAM.PPR_ADJUST_METHOD := LongintName.Create(kPPRMethodByParity, 'PPR_ADJUST_METHOD',
+				'Search for the adjusted PPRs when PPR_TARGET is on: 0 by total fertility (the search used until' + LineEnding +
+				'November 2026), 1 parity by parity, with the higher parities pooled (default), 2 both, compared on' + LineEnding +
+				'the same random numbers, the better one kept', g_GENPARAM.listOfParams);
 			g_GENPARAM.SEP_TARGET := BooleanName.Create(TRUE, 'SEP_TARGET',
 				'Separation and second union values are treated as targets (ON) or *a priori* one (OFF) for all cohorts', g_GENPARAM.listOfParams);
-			g_GENPARAM.FORCE_SEP_ITER := BooleanName.Create(TRUE, 'FORCE_SEP_ITER',
+			g_GENPARAM.FORCE_SEP_ITER := BooleanName.Create(FALSE, 'FORCE_SEP_ITER',
 				'Force separation TARGET computation, even if we have an adjusted value in the configuration file', g_GENPARAM.listOfParams);
 			g_GENPARAM.INIT_RANDOM_NUMBERS := BooleanName.Create(TRUE, 'INIT_RANDOM_NUMBERS',
 				'If the simulation is NOT multithreaded, whether the sequence of random numbers and the results will be the same for all the runs of this file (TRUE) or different for each run (FALSE)',
@@ -603,23 +605,24 @@ var
 				'Write individual information for all kin' + LineEnding +
 				'including non ego''s blood kin', g_GENPARAM.listOfParams);
 			g_GENPARAM.INHERITANCE := BooleanName.Create(FALSE, 'INHERITANCE',
-				'Look for ego'' heirs,' + LineEnding +
-				'or ego''s decedents', g_GENPARAM.listOfParams);
+				'Inheritance: the heirs of ego (FIND_HEIRS) and the relatives ego inherits from' + LineEnding +
+				'(FIND_DECEDENTS), under the rules of COUNTRY_INHERITANCE_RULES', g_GENPARAM.listOfParams);
+			g_GENPARAM.FIND_HEIRS := BooleanName.Create(TRUE, 'FIND_HEIRS',
+				'With INHERITANCE: find the heirs of ego and their shares. The kin set must include every' + LineEnding +
+				'possible heir of ego, and the fields heirs, share heirs and kintype heirs must be selected', g_GENPARAM.listOfParams);
+			g_GENPARAM.FIND_DECEDENTS := BooleanName.Create(FALSE, 'FIND_DECEDENTS',
+				'With INHERITANCE: find the relatives ego inherits from and ego''s shares. The kin set must include' + LineEnding +
+				'them and their own heirs, and the fields decedents, share inheritance and kintype decedents' + LineEnding +
+				'must be selected. Off by default: it needs every biological kin type', g_GENPARAM.listOfParams);
 			g_GENPARAM.PARTNER_DECEDENT := BooleanName.Create(FALSE, 'PARTNER_DECEDENT',
-				'Ego can inherit from her or his partner,' + LineEnding +
-				'therefore we need to simulate the partner''s ancestors', g_GENPARAM.listOfParams);
+				'With FIND_DECEDENTS: ego can inherit from her or his partner, so the partner''s ancestors' + LineEnding +
+				'are simulated. On when FIND_DECEDENTS is on and the settings file does not say otherwise;' + LineEnding +
+				'ignored when FIND_DECEDENTS is off', g_GENPARAM.listOfParams);
 			g_GENPARAM.ALL_EGO_PARTNERS_GENEALOGY := BooleanName.Create(FALSE, 'ALL_EGO_PARTNERS_GENEALOGY',
 				'Simulate genealogy for all ego''s partners' + LineEnding +
 				'with the same kin set', g_GENPARAM.listOfParams);
-			g_GENPARAM.PARTNER_FIRST_HEIR := BooleanName.Create(FALSE, 'PARTNER_FIRST_HEIR',
-				'In some countries the partner inherit fully before the descendants,' + LineEnding +
-				'either partly or fully (next parameter takes care of that)', g_GENPARAM.listOfParams);
-			g_GENPARAM.PARTNER_FULL_HEIR := BooleanName.Create(FALSE, 'PARTNER_FULL_HEIR',
-				'If TRUE, the partner inherits fully before the descendants.' + LineEnding +
-				'If FALSE, then partner'' share will be 50%)', g_GENPARAM.listOfParams);
 			g_GENPARAM.OUTPUT_AGGREGATE_FERTILITY := BooleanName.Create(TRUE, 'OUTPUT_AGGREGATE_FERTILITY', 'Write tables giving results for the fertility model', g_GENPARAM.listOfParams);
 			g_GENPARAM.OUTPUT_AGGREGATE_KINSHIP := BooleanName.Create(TRUE, 'OUTPUT_AGGREGATE_KINSHIP', 'Write tables giving results for the kinship at various age of ego', g_GENPARAM.listOfParams);
-			g_GENPARAM.OUTPUT_BOOTSTRAP_MULTIPLE_INDIV_FILES := BooleanName.Create(TRUE, 'OUTPUT_BOOTSTRAP_MULTIPLE_INDIV_FILES', 'Bootstrapping uses multiple files (ON/TRUE) or only one file for output (OFF/FALSE)', g_GENPARAM.listOfParams);
 			g_GENPARAM.OUTPUT_EXCLUDE_ABORTION := BooleanName.Create(TRUE, 'OUTPUT_EXCLUDE_ABORTION',
 			'Do not write individual information for dead born children or natural abortion (default is ON)', g_GENPARAM.listOfParams);
 			g_GENPARAM.OUTPUT_FERT_SURVEY := BooleanName.Create(FALSE, 'OUTPUT_FERT_SURVEY',
@@ -628,12 +631,18 @@ var
 			g_GENPARAM.DEMOCARE_LARGE_FIELDS := BooleanName.Create(FALSE, 'DEMOCARE_LARGE_FIELDS',
 			'DemoCare individual file: write the extended set of columns instead of the short one (default is OFF)',
 			g_GENPARAM.listOfParams);
+			g_GENPARAM.DEMOKIN_INPUT := BooleanName.Create(FALSE, 'DEMOKIN_INPUT',
+			'Kinship, stable population: write a zip file with the rates of the run (fertility of the female egos, ' +  LineEnding
+			+ 'by age and by age and parity, and the KinFert life tables) and an R script that runs DemoKin on them ' +  LineEnding
+			+ '(default is OFF)', g_GENPARAM.listOfParams);
+			g_GENPARAM.SOCSIM_INPUT := BooleanName.Create(FALSE, 'SOCSIM_INPUT',
+			'Kinship, stable population: write a zip file with the supervisory file and the rate files of Socsim ' +  LineEnding
+			+ 'built from the rates of the run, and an R script that runs it with rsocsim (default is OFF)',
+			g_GENPARAM.listOfParams);
 			g_GENPARAM.DEBUG := BooleanName.Create(FALSE, 'DEBUG', 'Debug mode', g_GENPARAM.listOfParams);
 			g_GENPARAM.NEW_INIT_MOTHERHOOD := BooleanName.Create(TRUE, 'NEW_INIT_MOTHERHOOD',
 			'New algo for mothers and brides mode: for stable populations, we separate the generation of mothers and brides', g_GENPARAM.listOfParams);
 
-			g_GENPARAM.HEIRS_KINTYPES := KinListName.Create(gPossibleHeirs, 'HEIRS_KINTYPES', 'Set of kin who can be ego''s heirs', g_GENPARAM.listOfParams);
-			g_GENPARAM.DECEDENTS_KINTYPES := KinListName.Create(gPossibleDecedents, 'DECEDENTS_KINTYPES', 'Set of kin who can be ego''s decedents', g_GENPARAM.listOfParams);
 			g_GENPARAM.OUTPUT_KINTYPES := KinListName.Create(gStdKinSet, 'OUTPUT_KINTYPES', 'Kin types written in individual file (apply only to Genealogy files)', g_GENPARAM.listOfParams);
 			g_GENPARAM.OUTPUT_KINTYPES_STD := KinListName.Create(gStdKinSet, 'OUTPUT_KINTYPES_STD', 'Kin types written in individual file, ego genealogy format', g_GENPARAM.listOfParams);
 			g_GENPARAM.OUTPUT_KINTYPES_DEMOCARE := KinListName.Create(gDemoCareKinSet, 'OUTPUT_KINTYPES_DEMOCARE', 'Kin types written in individual file, DemoCare format', g_GENPARAM.listOfParams);
@@ -671,7 +680,6 @@ var
 		publishResult (res_fert_durationPreviousEvent, true, 'DURATION_TABLE');
 		publishResult (res_fert_FinalParity_parity_age, false, 'PARITY_AGE_TABLE');
 		publishResult (res_fert_repartneringStatesType, false, 'REPARTNERING_STATE_TABLE', 'Can be TRUE only if separation and repartnering risks are non zero. Will be FALSE if not');
-		{publishResult (res_destinyUnion, false, 'UNION_STATE_TABLE');}
 		publishResult (res_fert_CTFR, true, 'COHORT_TFR');
 		publishResult (res_fert_AgeChildbearing, true, 'AGE_CHILDBEARING');
 		publishResult (res_fert_TotFert, false, 'COHORT_FERTILITY_TABLE');
@@ -735,6 +743,9 @@ var
 				ageFert[2] := ageFert[1] + 3;
 				ageFert[3] := 39.5;
 			end;
+		else
+			writeAndWaitConst (['===> ERROR: FIXED_FERTILITY_VALUE = ', TFR, ' names no fixed fertility schedule; the schedules are ',
+					kMinFixedFertilityValue, ' to ', kMaxFixedFertilityValue]);
 		end;
 	end;
 	
@@ -780,6 +791,7 @@ var
         ind: longint;
 		// Measure execution time
 		tStart: TDateTime;  // Begin and end of measurement, and difference
+		whyStartUp: string;
 
 	begin
 		tStart := Now();
@@ -789,7 +801,9 @@ var
 		if not initDebugFile() then goto error;
 		if g_GENPARAM.FIXED_FERTILITY.value then
 			initFixedFertility (g_GENPARAM.FIXED_FERTILITY_VALUE.value);
+		resetSurveyRandom;	{the interview ages start again with each run}
 		initFixedParameters();
+		reportTableOverrides;	{the log says which tables come from the settings file}
 		{A DemoCare file carries the educational level in its status column, and with EDUCATION
 		 set to none every person is written with that column empty, which is not a file DemoCare
 		 can read. The level is forced in that case, and only in that case, to the mode that gives
@@ -822,7 +836,19 @@ var
 			memoWriteLn (['===> Education: EDU_STATUS is on the stochastic mode, which gives every person ',
 					'an equal chance of the three levels and reads none of the EDU_ parameters. ',
 					'Use the cohort or the intra-family mode to have those read.']);
-		DemRegimeCollection_init(randomGenerator);
+		{The regimes are started up again only when something they depend on has changed since the
+		 previous run (ReadCmdFileUnit, the fingerprints). Otherwise they are kept as that run left
+		 them, adjusted values included, and the searches are not repeated.}
+		if regimeStartUpCanBeSkipped (whyStartUp) then
+			memoWriteLn (['Demographic regimes: the settings and the cohort values have not changed since ',
+					'the previous run, so the regimes are kept as that run left them, with their adjusted ',
+					'values, and are not started up again'])
+		else begin
+			if (whyStartUp <> '') then memoWriteLn ([whyStartUp]);
+			regimeStartUpBegin;
+			DemRegimeCollection_init(randomGenerator);
+			regimeStartUpDone;
+		end;
 		{after the cohort file has been read and the cohorts between the ones read have been
 		 interpolated, so that the report can say whether the educational distributions came from
 		 the file or from the values built into the program}

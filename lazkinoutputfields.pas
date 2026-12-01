@@ -13,9 +13,8 @@ type
   { TKinOutputFields }
 
   TKinOutputFields = class(TForm)
-  kinTypeDecedentsSelect: TCheckBox;
-	shareDecedentsSelect: TCheckBox;
 	yBirthFloatSelect: TCheckBox;
+    yDeathFloatSelect: TCheckBox;
 	ageFatherAtChildbirthSelect: TCheckBox;
 	statusSelect: TCheckBox;
 	cohortDemRegSelect: TCheckBox;
@@ -34,6 +33,10 @@ type
 	ageMotherAtChildbirthSelect: TCheckBox;
 	mBirthSelect: TCheckBox;
 	yBirthSelect: TCheckBox;
+    kinTypeDecedentsSelect: TCheckBox;
+  	shareDecedentsSelect: TCheckBox;
+	idHeirsSelect: TCheckBox;
+	idDecedentsSelect: TCheckBox;
 	OkBtn: TButton;
 	opFieldsGroup: TGroupBox;
 	AllNoneBtn: TToggleBox;
@@ -99,7 +102,14 @@ var
         'kinTypeHeirs',
 		'decedents',
 		'shareDecedents',
-		'kinTypeDecedents'
+		'kinTypeDecedents',
+		'idHeirs',
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+//		'idDecedents'
+		'idDecedents',
+		'yearHeirs',
+		'yearDecedents'
+// <<< Claude 2026-11-27 end
 	);
 
 procedure TKinOutputFields.AllNoneBtnChange(Sender: TObject);

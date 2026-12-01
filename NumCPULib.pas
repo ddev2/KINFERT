@@ -621,12 +621,17 @@ class function TNumCPULib.GetCPUCountUsingSysCtlByName
 var
   LLen: size_t;
 begin
+  Result := 0;
   LLen := System.SizeOf(Result);
 {$IFDEF FPC}
-  fpsysctlbyname(PChar(AName), @Result, @LLen, nil, 0);
+  if fpsysctlbyname(PChar(AName), @Result, @LLen, nil, 0) <> 0 then
+    Result := 0;
 {$ELSE}
-  SysCtlByName(PAnsiChar(AName), @Result, @LLen, nil, 0);
+  if SysCtlByName(PAnsiChar(AName), @Result, @LLen, nil, 0) <> 0 then
+    Result := 0;
 {$ENDIF}
+  if Result < 1 then
+    Result := 1;
 end;
 {$ENDIF}
 

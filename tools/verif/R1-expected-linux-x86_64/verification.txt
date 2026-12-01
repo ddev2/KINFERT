@@ -1,0 +1,158 @@
+
+======================= Verification of the run ========================
+31 checks ran, 1 of them failed, 3 failures in all.
+
+------------------------------------------------------------------------
+FAILED
+------------------------------------------------------------------------
+groomCohortRange                invariant, 3 failures
+   what it watches    every union of a woman implies a groom born inside the groom cohort range
+   note               ===> WARNING: the range of groom birth cohorts is too narrow. 3 unions of 510408 (0.001 per cent) could not be entered in the groom index, whose cohorts run 1950 to 2050. Widest miss: 3 years below and 0 years above. The pools of a stable population run are bounded by the two age difference constants. Raise kMaxDiffAgeUnion_women_olderMen from 30 to at least 33. The constants are in Declarations.pas and the program must be rebuilt after changing them.
+   first cases        woman born 1980, union 1 at ages 23 and 55, implies a groom born 1948 outside [1950, 2050]
+                      woman born 1982, union 1 at ages 26 and 61, implies a groom born 1947 outside [1950, 2050]
+                      woman born 1982, union 1 at ages 21 and 55, implies a groom born 1948 outside [1950, 2050]
+
+------------------------------------------------------------------------
+Passed
+------------------------------------------------------------------------
+
+invariants
+   currAgeInFecundRange            the age used to read the fecundability tables is inside their bounds
+   pregnancyLength                 a pregnancy ends after it begins and no more than eleven months later
+   monthStopSet                    the month exposure stops is set whenever the union outlives the fertile life
+   manUnionBeforeEnd               the man enters a union before it ends
+   womanUnionBeforeEnd             the woman enters a union before it ends
+   womanUnionBeforeDeath           the woman enters a union before she dies
+   womanEndUnionBeforeDeath        the woman leaves a union before she dies
+   manUnionBeforeDeath             the man enters a union before he dies
+   manEndUnionBeforeDeath          the man leaves a union before he dies
+   conceptionInterval              the interval between two conceptions is not negative
+   birthWithinUnion                a birth falls no more than a year after the end of the union
+   childrenInUnion                 the number of children in a union matches the union list
+   unionIndexOfPartner             the union index handed to getPartner is one the person has
+   unionRecordOfPartner            the union record exists for an index the person has
+   ageChildbearingAddToTFTtables   Bad ageChildbearing in addToTFTtables
+   partnerNilAddWoman              partner is nil in addWoman
+   possibleGroomExists             no possible groom in getAgeUnionSelected
+   mismatchNumberChildrenAdded     Mismatch in number of children added in Arrays, women
+   motherThatMustExist             a mother that must exist was not found
+   fatherThatMustExist             a father that must exist was not found
+   ageEgoAddToTableKinship         ageEgo is 0 in addToTableKinship
+   e0OutOfRange                    the life expectancy asked for lies inside the model life table, 20 to 112 years
+
+values
+   sexRatioAtBirth                 the proportion female at birth is the one the regime was given
+                                   observed 0.488, expected 0.488, tolerance 0.001
+   intrauterineRisk                conceptions end in a spontaneous abortion at the risk gIntrauterine_mortality_risk gives for the age
+                                   observed 0.122, expected 0.122, tolerance 0.001
+   stillbirthRisk                  conceptions end in a stillbirth at the risk gStillbirth_mortality_risk gives for the age
+                                   observed 0.033, expected 0.033, tolerance 0.000
+   eduRowSumsToOne                 each row of the three education distributions sums to one
+                                   observed 1.000, expected 1.000, tolerance 0.000
+
+distributions
+   fecundabilityDraws              the drawn levels of fecundability follow gDistrib_fecundability
+                                   1079427 draws, largest gap 0.001 against a band of 0.002, mean cell 69.039 against 69.006
+   ageAtSterility                  the ages at onset of sterility follow gDefinitive_sterility
+                                   1060449 draws, largest gap 0.001 against a band of 0.002, mean cell 32.298 against 32.303
+   amenorrhea                      the amenorrhea drawn after a live birth follows the schedule of temporary sterility
+                                   2408523 draws, largest gap 0.001 against a band of 0.001, mean cell 7.320 against 7.328
+   intrauterineMonth               the month a pregnancy is lost follows Barrett's distribution
+                                   348371 draws, largest gap 0.002 against a band of 0.004, mean cell 3.115 against 3.114
+
+------------------------------------------------------------------------
+Failure points that recorded nothing, which is the outcome one wants
+------------------------------------------------------------------------
+The code reaches these lines only when it has already found something wrong.
+
+   yearEndUnionIndividuals         in yearEndUnion for individuals
+   diffBetweenYearEnd              Diff between year end union
+   endUnionByDeath                 End union by death while partner died before
+   relativePartnerDiffYear         Relative and partner have diff year of end, partner
+   deathEndUnionDiff               death and EndUnion diff
+   diedAfterRelativeWho            died after relative who widowed at
+   partnerEndUnionDiff             partner end union diff from relative
+   relativeDiedBeforeSeparation    relative died before separation
+   partnerDiedBeforeSeparation     partner died before separation
+   relativeEndUnionDiff            relative end union diff partner
+   numberChildrenDoesCheck         Number of children does not check in addPersonsAndBirths
+   democareKinshipFile             Not a Democare Kinship file
+   linkFound                       Link not found
+   brides                          Problem with brides
+   childrenCheckChildren           Problem with children in checkChildren
+   unionYearOutRange               union year out of range. Not useful in addUnionInfo
+   datesCalcAgeAtBirthOfEgo        Problem dates in calcAgeAtBirthOfEgo
+   foundLookingForRefChild         Not found lookingForRefChild
+   womenFoundInBackfor             No women found at
+   motherFoundBACKFOR              Mother not found in BACKFOR
+   foundPartnershipNumberAge       Not found partnership number for age at union
+   relativeNIL                     Relative is NIL
+   relativeNumber                  Problem with relative number
+   groomBrideMismatch              Groom and bride mismatch
+   brideFoundByCohortAndAge        No bride found in selectBrideByGroomCohortAndAgeAtUnion!!
+   egoPartnerShouldDied            Ego and/or partner should have died after the start of union
+   endUnionShouldOccur             End union should occur after start of union
+   partnerShouldDiedAfter          Partner should have died after ego
+   partnerShouldDiedBefore         Partner should have died before ego
+   egoPartnerShouldDied2           Ego or partner should have died after the end of union
+   egoAgeAtDeathTooLow             ego's age at death is lower than the age needed for this kin
+   noBrideAvailable                a bride can be found for the cohort and age at union asked for, or near them
+   unionIndexInSetter              the union index handed to a setter names a union that person has, or the next one
+   noReciprocalUnion               the partner of a union has the same union recorded on his or her own side
+   unionHasNoEnd                   a union ends by a death or a separation, so it has an age at end of union
+   backforAgeChildbearing          the age at childbearing drawn for a mother in BACKFOR or CAMSIM mode lies inside the fertile ages
+   backforAgeDrawnAgain            a mother is found at the first age at childbearing drawn, without drawing another one
+   backforNoMother                 a mother is found for every reference child in BACKFOR or CAMSIM mode
+   camsimParityIndexEmpty          the CAMSIM parity index holds at least one mother for the cohort and the parity asked for
+   separationIndex                 the duration of a union and the age of its youngest child lie inside the tables of separation risks
+   scaleFactorTooLow               the scale factor of the standard nuptiality schedule is positive, so the schedule it builds has positive densities
+   meanAgeUnionRange               each mean age at first union lies inside the range a nuptiality schedule can be built from
+   meanAgeUnionDiff                the mean age at first union of men is high enough with respect to that of women for their schedule of ages at union to be built
+   stdNuptTooLow                   the standard deviation of the schedule of ages at first union is positive, so the schedule it builds has positive densities
+   everInUnionZero                 the proportion ever in union is above zero, so somebody enters a union and the schedule has a mean
+   eduLevelName                    the education status of a person is B, M or A
+   eduRelativeMissing              the person, the partner or the parent whose education level is needed is in the network
+   eduCohortNotAssigned            the cohort of a person whose education level is drawn is assigned
+   eduParentStatusMissing          a status conditional on the parents, or on the partner, is drawn only once they have one
+   inhPartnerTestsDiffer           the two algorithms that look for the heirs of a relative make the same test on the surviving partner
+   inhHeirsFoundByOneOnly          the two algorithms that look for the heirs of a relative either both find heirs or both find none
+   inhHeirKinTypes                 the kin types of the heirs found by the second algorithm lie in the branch of the tree named by the first
+   inhHeirNotConfirmed             every heir found by the first algorithm is also found by the second
+   inhAscendantsSameDegree         the ascendants who inherit all belong to the same generation, so that the nearest degree excludes the rest
+   inhNoCommonAncestor             ego and a lateral relative of ego have at least one ancestor in common on one of the two sides of ego's family
+   fecChildArrayLinked             no child record still points to an array of children when that array is freed
+   fecEmptyChildRecordInList       a list of children has no empty record before its tail
+   kinFirstUnionEndCause           a first union ended by the death of ego is recorded with the cause end_by_death
+   kinRelativesCount               the kinship network of an ego has as many relatives as were counted when it was built
+   inhInheritanceRecordMissing     the inheritance record of an heir for a decedent is found again when its share is set or read
+   inhInheritanceTwice             a decedent is recorded only once among the inheritances of an heir
+   inhEgoNotHeirOfPartner          ego is accepted as heir of a partner who died without children
+   inhBranchOrderBroken            a block of checkEgoIsHeir runs only when the earlier branches of the first algorithm found no heir
+
+------------------------------------------------------------------------
+Checks that did not run, so tested nothing
+------------------------------------------------------------------------
+The code they watch was not reached in this run: neither a pass nor a failure.
+
+   childrenCounted                 the children counted for a woman match the children in her list
+   diffEndUnionEvenAfter           diff EndUnion even after correction, for ego
+   noMother                        No mother!!
+   ageUnionWomanIndex              Bad value of ageUnionWomanInd in lookingForABrideByAgeAndCohort
+   ageUnionGMenWomen               age union bad for gMen_Women
+   valueCohortManGMenWomen         Bad value for cohortMan in gMen_Women
+   valueAgeUnionManGMenWomen       Bad value for ageUnionMan in gMen_Women
+   valueAgeUnionWomanGMenWomen     Bad value for ageUnionWoman in gMen_Women
+   inconsistentNumberChildrenEgo   inconsistent number of children for ego
+   unionFoundForGroomAge           Union not found in selectBrideByGroomAgeAtUnion!!
+   missingChildId                  Missing child id
+   missingPartnerIndividual        Missing partner individual
+   missingAgeAtUnion               Missing age at union individual
+   missingAgeAtEnd                 Missing age at end union individual
+   currentAgeAtUnion               Current age at union lower than preceding one, individual
+   currentAgeAtEnd                 Current age at end of union lower than preceding one, individual
+   currentAgeAtUnion2              Current age at union lower than age at end of preceding union, individual
+   spacingContraception            the spacing contraception drawn in a birth interval follows its waiting time distribution
+   waitingTimeMean                 every waiting time distribution built delivers the mean it was asked for
+
+------------------------------------------------------------------------
+End of the verification report

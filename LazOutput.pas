@@ -9,7 +9,7 @@ uses
 	cthreads,
 	{$ENDIF}
 	Classes, SysUtils, Forms, Controls, Graphics, Dialogs, StdCtrls,
-	LazKinHeirSet, LazKinDecedentSet, LazKinSelection, LazKinOutputFields, LazDemoCareFields, ComponentHelper;
+	LazKinSelection, LazKinOutputFields, LazDemoCareFields, ComponentHelper;
 
 type
 
@@ -19,24 +19,25 @@ type
 		AGE_CHILDBEARING: TCheckBox;
 		ALL_NONE: TButton;
 		ALL_EGO_PARTNERS_GENEALOGY: TCheckBox;
+        SOCSIM_INPUT: TCheckBox;
+        DEMOKIN_INPUT: TCheckBox;
         FERT_SURVEY_MAX: TEdit;
         FERT_SURVEY_MIN: TEdit;
         FertSurveyMinLab: TLabel;
         FertSurvMaxLab: TLabel;
+        OtherBox: TGroupBox;
 		OUTPUT_FERT_SURVEY: TCheckBox;
 		WRITE_ADJUSTED_VALUES: TCheckBox;
 		WRITE_FOLDER: TCheckBox;
 		COUNTRY_INHERITANCE_RULES: TComboBox;
 		countryLab: TLabel;
 		NON_BIO_KIN: TCheckBox;
-		PARTNER_FULL_HEIR: TCheckBox;
-		PARTNER_FIRST_HEIR: TCheckBox;
 		InheritanceGroup: TGroupBox;
 		INHERITANCE: TCheckBox;
 		optionalFieldsBtn: TButton;
 		PARTNER_DECEDENT: TCheckBox;
-		decedentsSetBtn: TButton;
-		heirsSetBtn: TButton;
+		FIND_HEIRS: TCheckBox;
+		FIND_DECEDENTS: TCheckBox;
 		KinSelectionBtn: TButton;
 		TALKATIVE: TCheckBox;
 		SAVE_LOG: TCheckBox;
@@ -100,8 +101,6 @@ type
 		OKBtn: TButton;
 		procedure AllKinBtnClick(Sender: TObject);
 		procedure ALL_NONEClick(Sender: TObject);
-		procedure decedentsSetBtnClick(Sender: TObject);
-		procedure heirsSetBtnClick(Sender: TObject);
 		procedure KinList_ShowHint(Sender: TObject; HintInfo: PHintInfo);
 		procedure KinSelectionBtnClick(Sender: TObject);
 		procedure optionalFieldsBtnClick(Sender: TObject);
@@ -119,6 +118,8 @@ type
 		procedure componentsInfoDestroy;
 		procedure showValues;
 		procedure NoOnChange;
+		procedure checkInheritanceKin;
+		procedure updateInheritanceControls;
 	public
 		destructor Destroy; override;
 	public
@@ -141,7 +142,7 @@ implementation
 
 uses
 	LazConfig,
-	Declarations, Utilities;
+	Declarations, Utilities, DemographicRegime, Kinship, Inheritance;
 
 { TOutputForm }
 
@@ -168,29 +169,13 @@ var
 	res: outputKind_boolean;
 begin
 	NoOnChange;
-	for res := low(outputKind_boolean) to high(outputKind_boolean) do begin
-		if res <> cmd_outputtomainfile then next;
-	
+	for res := low(outputKind_boolean) to high(outputKind_boolean) do begin	
 		if 	(g_GENPARAM.FERTILITY.value and (res in outputs_fertility)) or
 			(g_GENPARAM.KINSHIP.value and (res in outputs_kinship)) then
 			g_GENPARAM.outputs_opt [res].value := all_none_state;
 	end;
 	all_none_state := not all_none_state;
 	showValues;
-end;
-
-procedure TOutputForm.decedentsSetBtnClick(Sender: TObject);
-begin
-	NoOnChange;
-	DecedentsSet.ShowModal;
-	ChangesMadeToDefaultValues := ChangesMadeToDefaultValues or OutputForm.ChangesMadeToDefaultValues;
-end;
-
-procedure TOutputForm.heirsSetBtnClick(Sender: TObject);
-begin
-	NoOnChange;
-	HeirsSet.ShowModal;
-	ChangesMadeToDefaultValues := ChangesMadeToDefaultValues or OutputForm.ChangesMadeToDefaultValues;
 end;
 
 procedure TOutputForm.KinList_ShowHint(Sender: TObject; HintInfo: PHintInfo);
@@ -203,7 +188,12 @@ procedure TOutputForm.KinSelectionBtnClick(Sender: TObject);
 begin
 	NoOnChange;
 	KinSelectionForm.ShowModal;
-	ChangesMadeToDefaultValues := ChangesMadeToDefaultValues or OutputForm.ChangesMadeToDefaultValues;
+	{the window's boxes were disconnected for the nested dialog (NoOnChange); they are connected
+	 again here, with the values shown again, instead of waiting for the window to be activated
+	 once more, which on Windows may not happen (KF-241)}
+	NoOnChange;
+	showValues;
+	ChangesMadeToDefaultValues := ChangesMadeToDefaultValues or KinSelectionForm.ChangesMadeToDefaultValues;
 end;
 
 procedure TOutputForm.optionalFieldsBtnClick(Sender: TObject);
@@ -216,7 +206,11 @@ begin
 	else if g_GENPARAM.kinIndFmt.value = out_EgoGenealogy then
 		KinOutputFields.ShowModal;
 	{out_GEDCOM has no optional fields yet: the button is disabled in TKinFmtComboBoxChange.selectFields}
-	ChangesMadeToDefaultValues := ChangesMadeToDefaultValues or OutputForm.ChangesMadeToDefaultValues;
+	{as in KinSelectionBtnClick}
+	NoOnChange;
+	showValues;
+	ChangesMadeToDefaultValues := ChangesMadeToDefaultValues or DemoCareFields.ChangesMadeToDefaultValues or
+		KinOutputFields.ChangesMadeToDefaultValues;
 end;
 
 procedure TOutputForm.OutputFileFields_ShowHint(Sender: TObject; HintInfo: PHintInfo);
@@ -273,12 +267,11 @@ begin
 		g_GENPARAM.INHERITANCE.value := false;
 	end;
 	if not g_GENPARAM.INHERITANCE.value then begin
-		g_GENPARAM.PARTNER_FIRST_HEIR.value := false;
-		g_GENPARAM.PARTNER_FULL_HEIR.value := false;
 		g_GENPARAM.PARTNER_DECEDENT.value := false;
 	end;
-	if not g_GENPARAM.PARTNER_FIRST_HEIR.value then
-		g_GENPARAM.PARTNER_FULL_HEIR.value := false;
+	{the partner is a possible decedent only when ego's decedents are looked for}
+	if not g_GENPARAM.FIND_DECEDENTS.value then
+		g_GENPARAM.PARTNER_DECEDENT.value := false;
 	if not g_GENPARAM.OUTPUT_INDIVIDUAL_FERTILITY_INFO.value then
 		g_GENPARAM.OUTPUT_FERT_SURVEY.value := false;
 	
@@ -306,22 +299,20 @@ begin
 
 	myComponentHelper.CreateComponentChange(FindComponent ('KINSHIP_INDIV_FORMAT'), g_GENPARAM.kinIndFmt, currentComponentChange, onChangeHandler);
 	myComponentHelper.CreateComponentChange(FindComponent ('COUNTRY_INHERITANCE_RULES'), g_GENPARAM.countryInheritance, currentComponentChange, onChangeHandler);
-	myComponentHelper.CreateComponentChange(FindComponent ('PARTNER_FULL_HEIR'), g_GENPARAM.PARTNER_FULL_HEIR, currentComponentChange, onChangeHandler);
-	myComponentHelper.CreateComponentChange(FindComponent ('PARTNER_FIRST_HEIR'), g_GENPARAM.PARTNER_FIRST_HEIR, currentComponentChange, onChangeHandler);
-	currentComponentChange.ActivateDisabling (FindComponent ('PARTNER_FULL_HEIR'));
-	currentComponentChange.ActivateUnCheck (FindComponent ('PARTNER_FULL_HEIR'));
+	myComponentHelper.CreateComponentChange(FindComponent ('FIND_HEIRS'), g_GENPARAM.FIND_HEIRS, currentComponentChange, onChangeHandler);
+	myComponentHelper.CreateComponentChange(FindComponent ('FIND_DECEDENTS'), g_GENPARAM.FIND_DECEDENTS, currentComponentChange, onChangeHandler);
 	myComponentHelper.CreateComponentChange(FindComponent ('PARTNER_DECEDENT'), g_GENPARAM.PARTNER_DECEDENT, currentComponentChange, onChangeHandler);
 	myComponentHelper.CreateComponentChange(FindComponent ('ALL_EGO_PARTNERS_GENEALOGY'), g_GENPARAM.ALL_EGO_PARTNERS_GENEALOGY, currentComponentChange, onChangeHandler);
 	myComponentHelper.CreateComponentChange(FindComponent ('INHERITANCE'), g_GENPARAM.INHERITANCE, currentComponentChange, onChangeHandler);
 	currentComponentChange.ActivateDisabling (FindComponent ('COUNTRY_INHERITANCE_RULES'));
 	currentComponentChange.ActivateDisabling (FindComponent ('countryLab'));
-	currentComponentChange.ActivateDisabling (FindComponent ('heirsSetBtn'));
-	currentComponentChange.ActivateDisabling (FindComponent ('decedentsSetBtn'));
-	currentComponentChange.ActivateDisabling (FindComponent ('PARTNER_DECEDENT'));
+	currentComponentChange.ActivateDisabling (FindComponent ('FIND_HEIRS'));
+	currentComponentChange.ActivateDisabling (FindComponent ('FIND_DECEDENTS'));
+	{PARTNER_DECEDENT depends on INHERITANCE and on FIND_DECEDENTS together: updateInheritanceControls}
 	//currentComponentChange.ActivateDisabling (FindComponent ('ALL_EGO_PARTNERS_GENEALOGY'));
-	currentComponentChange.ActivateDisabling (FindComponent ('PARTNER_FIRST_HEIR'));
-	currentComponentChange.ActivateUnCheck (FindComponent ('PARTNER_FIRST_HEIR'));
 	myComponentHelper.CreateComponentChange(FindComponent ('NON_BIO_KIN'), g_GENPARAM.NON_BIO_KIN, currentComponentChange, onChangeHandler);
+	myComponentHelper.CreateComponentChange(FindComponent ('DEMOKIN_INPUT'), g_GENPARAM.DEMOKIN_INPUT, currentComponentChange, onChangeHandler);
+	myComponentHelper.CreateComponentChange(FindComponent ('SOCSIM_INPUT'), g_GENPARAM.SOCSIM_INPUT, currentComponentChange, onChangeHandler);
 	//myComponentHelper.CreateComponentChange(FindComponent ('OutputFileFields_'), g_GENPARAM.OUTPUT_FIELDS, currentComponentChange, TNotifyEvent(selectionChangeHandler));
 	//myComponentHelper.CreateComponentChange(FindComponent ('KinList_'), g_GENPARAM.OUTPUT_KINTYPES, currentComponentChange, TNotifyEvent(selectionChangeHandler));
 	myComponentHelper.CreateComponentChange(FindComponent ('OUTPUT_INDIVIDUAL_KINSHIP_INFO'), g_GENPARAM.OUTPUT_INDIVIDUAL_KINSHIP_INFO, currentComponentChange, onChangeHandler);
@@ -371,7 +362,10 @@ begin
 	currentComponentChange.ActivateDisabling (FindComponent ('MULTITHREADING_INITMOTHERHOOD'));
 	currentComponentChange.ActivateDisabling (FindComponent ('MULTITHREADING_SIMKIN'));
 	myComponentHelper.CreateComponentChange(FindComponent ('FORCE_NUM_THREADS'), g_GENPARAM.FORCE_NUM_THREADS, currentComponentChange, onChangeHandler);
-	myComponentHelper.CreateComponentChange(FindComponent ('MAX_THREADS'), g_GENPARAM.outputs_fmt [res_maxThreads], currentComponentChange, onChangeHandler, kIsInteger, kMinThreadsUsed, kMaxThreadsUsed);
+	myComponentHelper.CreateComponentChange(FindComponent (
+		'MAX_THREADS'),
+		g_GENPARAM.outputs_fmt [res_maxThreads],
+		currentComponentChange, onChangeHandler, kIsInteger, kMinThreadsUsed, kMaxThreadsUsed);
 
 	myComponentHelper.CreateComponentChange(FindComponent ('OUTPUT_AGGREGATE_FERTILITY'), g_GENPARAM.OUTPUT_AGGREGATE_FERTILITY, currentComponentChange, onChangeHandler);
 	if g_GENPARAM.FERTILITY.value then begin
@@ -419,9 +413,12 @@ begin
 
 	EnableControl (self, 'OUTPUT_INDIVIDUAL_KINSHIP_INFO', g_GENPARAM.KINSHIP.value);
 	EnableControl (self, 'KINSHIP_INDIV_FORMAT', g_GENPARAM.KINSHIP.value);
-	EnableControl (self, 'PARTNER_DECEDENT', g_GENPARAM.KINSHIP.value);
 	EnableControl (self, 'ALL_EGO_PARTNERS_GENEALOGY', g_GENPARAM.KINSHIP.value);
 	EnableControl (self, 'NON_BIO_KIN', g_GENPARAM.KINSHIP.value);
+	{with kinship only, and for a stable population only (no cohort file)}
+	EnableControl (self, 'DEMOKIN_INPUT', g_GENPARAM.KINSHIP.value and StablePopulation);
+	EnableControl (self, 'SOCSIM_INPUT', g_GENPARAM.KINSHIP.value and StablePopulation);
+	EnableControl (self, 'OtherBox', g_GENPARAM.KINSHIP.value and StablePopulation);
 	//EnableControl (self, 'OutputFileFields_', g_GENPARAM.KINSHIP.value);
 	//EnableControl (self, 'KinList_', g_GENPARAM.KINSHIP.value);
 
@@ -477,11 +474,135 @@ begin
 	firstComponentChange.ShowValue;
 	ChangesMadeToDefaultValues := checkChangedDefaultValues();
 	firstComponentChange.ActOnChange(true);
+	updateInheritanceControls;
 end;
 
 procedure TOutputForm.myChangeHandler(Sender : TObject);
+var
+	aName: string;
 begin
 	firstComponentChange.ReadValue(TComponent (Sender).name);
+	ChangesMadeToDefaultValues := checkChangedDefaultValues();
+	aName := TComponent (Sender).name;
+	{ticking Find ego's decedents, or choosing the rules, ticks Egos' partner can be decedent when
+	 the rules need the partner's ancestors (Spain, Catalonia) and unticks it otherwise}
+	if (aName = 'FIND_DECEDENTS') or (aName = 'COUNTRY_INHERITANCE_RULES') then begin
+		g_GENPARAM.PARTNER_DECEDENT.value := partnerAncestorsNeeded (g_GENPARAM.FIND_DECEDENTS.value);
+		NoOnChange;
+		showValues;
+	end;
+	{unticking it where it is needed: the run would be refused, so say so now}
+	if (aName = 'PARTNER_DECEDENT') and not g_GENPARAM.PARTNER_DECEDENT.value and
+			partnerAncestorsNeeded (g_GENPARAM.FIND_DECEDENTS.value) then
+		ShowMessage ('With the Spanish and the Catalan rules, ego inherits from the partner only when the ' +
+				'partner leaves no heir before ego, and the partner''s ancestors are among those heirs.' + LineEnding +
+				'A run with this option unticked will be refused.');
+	{ticking Inheritance, Find ego's heirs or Find ego's decedents, or choosing the rules (the
+	 Swedish rules need the two year fields): is the kin set enough?}
+	if (((aName = 'INHERITANCE') or (aName = 'FIND_HEIRS') or (aName = 'FIND_DECEDENTS')) and
+			(Sender is TCheckBox) and TCheckBox (Sender).Checked and g_GENPARAM.INHERITANCE.value) or
+			((aName = 'COUNTRY_INHERITANCE_RULES') and g_GENPARAM.INHERITANCE.value) then
+		checkInheritanceKin;
+	updateInheritanceControls;
+end;
+
+{Egos' partner can be decedent is active only when ego's decedents are looked for: with Inheritance
+ and Find ego's decedents ticked, in a kinship run, and not with the DemoCare format, which has no
+ inheritance. The generic disabling of ComponentHelper takes one condition per control, so the two
+ conditions are combined here, after every change and every display of the window.}
+procedure TOutputForm.updateInheritanceControls;
+begin
+	PARTNER_DECEDENT.Enabled := g_GENPARAM.KINSHIP.value and g_GENPARAM.INHERITANCE.value and
+			g_GENPARAM.FIND_DECEDENTS.value and (g_GENPARAM.kinIndFmt.value <> out_DemoCare);
+end;
+
+{When Inheritance, Find ego's heirs or Find ego's decedents is ticked, says what the options ticked
+ need and the settings do not give: kin types to simulate, fields of the individual kinship file,
+ the individual file itself in the ego genealogy format. The user can let the program add them,
+ choose them in the two dialogs, or leave it for later; a run that still lacks them is refused at
+ its start (checkInheritanceStatus), with the same list.}
+procedure TOutputForm.checkInheritanceKin;
+var
+	kinMissing: KinSetType;
+	fieldsMissing: FieldSetType;
+	fileMissing: boolean;
+	msg, list: string;
+	aKin: KinTypes;
+	aField: FieldNamesTypes;
+	answer: TModalResult;
+
+	procedure computeMissing;
+	begin
+		kinMissing := inheritanceKinNeeded (g_GENPARAM.FIND_HEIRS.value, g_GENPARAM.FIND_DECEDENTS.value) -
+				kinWithImplied (g_GENPARAM.OUTPUT_KINTYPES.value);
+		fieldsMissing := inheritanceFieldsNeeded (g_GENPARAM.FIND_HEIRS.value, g_GENPARAM.FIND_DECEDENTS.value) -
+				g_GENPARAM.OUTPUT_FIELDS.value;
+		fileMissing := not g_GENPARAM.OUTPUT_INDIVIDUAL_KINSHIP_INFO.value or
+				(g_GENPARAM.kinIndFmt.value <> out_EgoGenealogy);
+	end;
+
+	function describeMissing: string;
+	begin
+		result := '';
+		if (kinMissing <> []) then begin
+			list := '';
+			for aKin in kinMissing do begin
+				if (list <> '') then list := list + ', ';
+				list := list + str_kinship [aKin];
+			end;
+			result := result + LineEnding + 'Kin to simulate: ' + list + '.';
+		end;
+		if (fieldsMissing <> []) then begin
+			list := '';
+			for aField in fieldsMissing do begin
+				if (list <> '') then list := list + ', ';
+				list := list + str_FieldNames [aField];
+			end;
+			result := result + LineEnding + 'Fields of the individual kinship file: ' + list + '.';
+		end;
+		if fileMissing then
+			result := result + LineEnding + 'The individual kinship file, in the ego genealogy format.';
+	end;
+
+begin
+	computeMissing;
+	if (kinMissing = []) and (fieldsMissing = []) and not fileMissing then
+		exit;
+	msg := 'The inheritance options ticked need settings that are not selected yet:' + LineEnding +
+			describeMissing + LineEnding + LineEnding +
+			'Add them now, choose them yourself in the kin and fields dialogs, or leave them for later ' +
+			'(a run without them is refused at its start).';
+	answer := QuestionDlg ('Inheritance', msg, mtConfirmation,
+			[mrYes, 'Add them now', mrNo, 'Choose them myself', mrCancel, 'Later'], 0);
+	if (answer = mrYes) then begin
+		g_GENPARAM.OUTPUT_KINTYPES.value := g_GENPARAM.OUTPUT_KINTYPES.value + kinMissing;
+		g_GENPARAM.OUTPUT_FIELDS.value := g_GENPARAM.OUTPUT_FIELDS.value + fieldsMissing;
+		if fileMissing then begin
+			g_GENPARAM.OUTPUT_INDIVIDUAL_KINSHIP_INFO.value := true;
+			g_GENPARAM.kinIndFmt.value := out_EgoGenealogy;
+		end;
+		gConfigValuesEdited := True;
+		GenParamSetChangedValues;
+		NoOnChange;
+		showValues;
+	end else if (answer = mrNo) then begin
+		if fileMissing then begin
+			g_GENPARAM.OUTPUT_INDIVIDUAL_KINSHIP_INFO.value := true;
+			g_GENPARAM.kinIndFmt.value := out_EgoGenealogy;
+			NoOnChange;
+			showValues;
+		end;
+		if (kinMissing <> []) then
+			KinSelectionBtnClick (self);
+		if (fieldsMissing <> []) then
+			optionalFieldsBtnClick (self);
+		computeMissing;
+		if (kinMissing <> []) or (fieldsMissing <> []) or fileMissing then
+			ShowMessage ('Still missing for the inheritance options ticked:' + LineEnding + describeMissing +
+					LineEnding + LineEnding + 'A run without them is refused at its start.');
+		NoOnChange;
+		showValues;
+	end;
 	ChangesMadeToDefaultValues := checkChangedDefaultValues();
 end;
 
@@ -494,4 +615,3 @@ end;
 //================ END COMMON PART ============//
 
 end.
-

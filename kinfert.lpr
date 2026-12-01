@@ -1,4 +1,26 @@
 {$I Defines.pas}
+// ==> Claude level 5  Work left that has no place in the code (16 November 2026)
+//   The tests, the release and the documentation. Each line names the item; its full text is
+//   in docs-private/KinFert-Checklist.md.
+//   KF-063 CHECK-HIGH (level 5): Five reference configurations
+//   KF-064 CHECK-HIGH (level 5): The baseline binary
+//   KF-065 CHECK-HIGH (level 5): Build the comparison tool
+//   KF-066 CHECK-HIGH (level 5): The result log
+//   KF-067 CHECK-HIGH (level 5): Commit the regression test
+//   KF-068 CHECK-HIGH (level 5): A clean battery
+//   KF-070 CHECK-LOW (level 5): Scale
+//   KF-103 DOC-MEDIUM (level 5): What to say about results produced with earlier versions
+//   KF-104 DOC-MEDIUM (level 5): Replace the holding statement
+//   KF-105 DOC-MEDIUM (level 5): Manual chapters 13 and 14 and the screenshots
+//   KF-106 DOC-MEDIUM (level 5): Answer the open questions of Manual Appendix F
+//   KF-107 DOC-MEDIUM (level 5): Bring the manual up to the work of this year
+//   KF-108 DOC-MEDIUM (level 5): Release notes
+//   KF-109 DOC-MEDIUM (level 5): The manual must describe the corrected fecundability and infant-death models
+//   KF-131 DOC-LOW (level 7): Document the DemoCare format and its link file
+//   KF-132 DOC-LOW (level 7): Fold the reasoning of the fixed items into developer notes
+//   KF-218 DOC-MEDIUM (level 7): Manual and README corrections from the audit
+//   KF-151 DECISION-LOW (level 8): Model extensions suggested by the literature review
+// <== Claude end
 program KinFert;
 
 uses
@@ -8,7 +30,10 @@ uses
 	Interfaces, // this includes the LCL widgetset
 	Dialogs, sysutils, Forms, tachartlazaruspkg, Declarations, LazMain, LazConfig,
         LazOutput, ComponentHelper, LazGraph, LazUtiles, LazLowlevel, DocForm,
-        LazKinSelection, Lazkinoutputfields, LazDemoCareFields, LazKinHeirSet, LazKinDecedentSet;
+// >>> Claude 2026-11-18 start  KF-235 FIXED-HIGH
+//        LazKinSelection, Lazkinoutputfields, LazDemoCareFields, LazKinHeirSet, LazKinDecedentSet;
+        LazKinSelection, Lazkinoutputfields, LazDemoCareFields;
+// <<< Claude 2026-11-18 end
 
 {$R *.res}
 var
@@ -56,8 +81,10 @@ begin
         Application.CreateForm(TKinSelectionForm, KinSelectionForm);
   Application.CreateForm(TKinOutputFields, KinOutputFields);
   Application.CreateForm(TDemoCareFields, DemoCareFields);
-  Application.CreateForm(THeirsSet, HeirsSet);
-  Application.CreateForm(TDecedentsSet, DecedentsSet);
+// >>> Claude 2026-11-18 start  KF-235 FIXED-HIGH
+//  Application.CreateForm(THeirsSet, HeirsSet);
+//  Application.CreateForm(TDecedentsSet, DecedentsSet);
+// <<< Claude 2026-11-18 end
 	Application.Run;
 end.
 

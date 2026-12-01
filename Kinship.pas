@@ -11,7 +11,7 @@ uses
     StringOfLib, Declarations, Parenthood, DemographicRegime, Fertility, FertilityRuntime, Inheritance, Nuptiality, Mortality,
 	EducationalLevel, RandomNumbers, Utilities, Init, StringResources, Verification;
 var
-		gAllBirths: array of longint;
+	gAllBirths: array of longint;
     g_endInitMotherhood: boolean;
 	// Birth cohorts of egos or egos' ancestors to be simulated by the backward algorithm:
 	// they are the years of births of egos as simulated by their possible mothers
@@ -194,11 +194,14 @@ var
 	procedure initMotherhood (randomGenerator: TRandomNumberGenerator);
 	procedure disposeMotherhood;
 	procedure disposeMotherhood_DemReg;
+	{What the pool of women and its indices occupy, structure by structure, in the log}
+	procedure memoryReportPool;
 	procedure survivalParents (randomGenerator: TRandomNumberGenerator; cohort: longint; writeAges, writeSurvival: boolean);
 	procedure setInfoParents;
 	procedure setKinshipToSimulate (kinToSimulate: KinSetType; writeIt: boolean = false);
+	function kinWithImplied (kinSelected: KinSetType): KinSetType;
 	procedure initComputeStatesKinship (sCohorts: setCohorts);
-	procedure simulateKinship (randomGenerator: TRandomNumberGenerator; cohortToSimulate: longint; bootstrap_ind: longint; loopPhase: loopTypes);
+	function simulateKinship (randomGenerator: TRandomNumberGenerator; cohortToSimulate: longint; loopPhase: loopTypes): boolean;
 	procedure computeStatesKinship;
 	procedure computeMenWomen2WaysTable;
 	function readDemocareFile (path, filename: string): boolean;
@@ -214,7 +217,9 @@ var
 	gViewEgos: array of longint;
 	gIndEgo: longint = 0;
 implementation
-	uses LazUtiles;
+{$IFDEF LAZARUS_GUI}
+	uses LazUtiles;	{the range of families of the Debug window}
+{$ENDIF}
 	const
 		kMaxAgeUnionMale = 71;
 		// value used to grow RangeBirthsXXX arrays by SetLength
@@ -227,6 +232,8 @@ implementation
 		kSetLengthUnions = 50;
 		// value used to grow gBig_ArrayWomen by SetLength
 		kSetWomen = 1000;
+		kDKMaxAge = 110;	{the last age of the rate tables of DemoKin and Socsim}
+		kDKMaxParity = 5;	{the parity classes 0 to 5, the last open}
 	Type
 		CohortDataType = record
 			pDemReg: pStructDemographicRegimeSettings;
@@ -285,7 +292,8 @@ implementation
 			pMyEgos: arrayOfRelatives;
 			myNumTreesStored: longint;
 			myRandomGenerator: TRandomNumberGenerator;
-			arrayChildren: arrayOfInfoChild;
+			myFailed: boolean;
+			myErrorMessage: string;
 			
 		public
 			tCompute, tWrite, tSetup: TDateTime;
@@ -298,7 +306,10 @@ implementation
 			function Simulate(numEgos: longint): boolean;
 			function meanNumberOfKin: double;
 			function UpdateKinNumber (offsetNumber: longint): boolean;
-			property AFinished: boolean read FAFinished write FAFinished;
+			{read through GetAFinished, which adds the read barrier the main thread
+			 needs before it uses the trees of a finished batch}
+			function GetAFinished: boolean;
+			property AFinished: boolean read GetAFinished write FAFinished;
 		end;
 		arrayOfSimulEgoTree = array of TSimulEgoTree;
 		
@@ -358,6 +369,18 @@ gIndMother: longint = 0;
 		g_fertilityEgos: array of array [personsOrBirths] of array [Sex] of array [FecundAges] of longint; // MAIN THREAD
 		// 5. Distribution of number of children of egos, taking her/his sex into account
 		g_NumChildrenEgos: array of array [Sex] of array [DistribChildren] of longint; // MAIN THREAD
+		{The two sums that give the fertility of the mothers of egos to be expected in a stable
+		 population growing at rate r, computed from the birth histories of female egos alive at 50.
+		 For each such woman, n is her number of children and S the sum of exp(-r a) over the ages a
+		 at which she bore them; g_SibGrowthNum adds n * S and g_SibGrowthDen adds S. The ratio is the
+		 target with which TFR1+_egosMother is compared; with r = 0 it equals TFR_Siblings}
+		g_SibGrowthNum, g_SibGrowthDen: array of double; // MAIN THREAD
+		{The exposure (woman-years) and the births of the female egos by single year of age
+		 and parity (the last class open), and their births by sex, from which the input files of
+		 DemoKin and Socsim are written. Filled only when one of the two is asked for.}
+		gDK_expo, gDK_births: array [0..kDKMaxAge, 0..kDKMaxParity] of double; // MAIN THREAD
+		gDK_birthsBySex: array [Sex] of double;
+		gDK_nEgos: longint;
 		// 6. Fertility by age of egos' first partner, for computing age rates
 		g_fertilityEgoPartners: array of array [personsOrBirths] of array [Sex] of array [FecundAges] of longint; // MAIN THREAD
 		// 7. Distribution of number of children of egos' first partner, taking her/his sex into account
@@ -400,6 +423,14 @@ gIndMother: longint = 0;
 // for stable populations, we use a separate array for brides in order to minimize memory
 		gBig_ArrayBrides: TPersonMemoryManager; // possible brides // global used in MAIN THREAD only
 // Array of possible grooms
+// ==> Claude level 8  KF-147 DECISION-LOW
+//   KF-147: A pool of grooms, planned and never built
+//   gBig_ArrayGrooms is declared and never used. A man enters as the partner of a simulated woman
+//   with the one union he was created for; he has no earlier unions or children, and his age at
+//   first union is the one the match implied. Building the pool means deciding whose reproductive
+//   history is the master when two simulated people form a union. A design decision, documented as a
+//   limit in the README.
+// <== Claude end
 		gBig_ArrayGrooms: TPersonMemoryManager; // possible grooms // global used in MAIN THREAD only
 // Array of women who are possible ego's mother or mother of other relatives when simulating ancestry
 		gBig_ArrayWomen: TPersonMemoryManager; // possible mothers // global used in MAIN THREAD only
@@ -414,6 +445,14 @@ gIndMother: longint = 0;
 		g_RangeBridesForGrooms_Info: array of array of array of longint; // global used in MAIN THREAD only
 		// one array of statistical nature to keep track of grooms by cohort and age at union with no corresponding bride
 		g_RangeBridesForGrooms_NotFound: array of array of longint; // written from the worker threads (using InterlockedIncrement)
+		{The rows of g_RangeBridesForGrooms_Info that have enough brides to be drawn from, as row
+		 indices, set at the end of initMotherhood by setCoveredGroomRows. Under variable regimes
+		 the range of groom cohorts is wider than the cohorts the women can marry, so the rows at
+		 its two ends are thin or empty. A groom born outside the covered rows takes his bride
+		 from one of the kNearestGroomRows covered rows nearest to his cohort.}
+		gFirstCoveredGroomRow: longint = 0;
+		gLastCoveredGroomRow: longint = -1;
+		gGroomsOutsideCoveredRows: longint = 0;	{counted from the worker threads}
 		{======== END ==============}
 		{******* ALTERNATE AND OBSOLETE *****}
 		{Two more arrays to keep track of possible brides according to year of union and age at union of grooms}
@@ -446,81 +485,27 @@ gIndMother: longint = 0;
 		
 	end;
 	function isChildAlreadyInList (pRelative, pChild: pRelativeType): boolean;
-{$IFDEF OLDCHILDRENLIST}
-	var
-		indCh: longint;
-		resultOld: boolean = false;
-{$ENDIF}
 	begin
-{$IFDEF OLDCHILDRENLIST}
-		result := false;
-		if pRelative^.nbChildren > 0 then
-			for indCh := 1 to pRelative^.nbChildren do
-				if pChild = pRelative^.children[indCh] then begin
-					resultOld := true;
-					exit;
-				end;
-{$ENDIF}
 		result := pRelative^.childrenList.isChildInList (pChild);
-{$IFDEF OLDCHILDRENLIST}
-		if result <> resultOld then
-			writeAndWait ('===> ERROR: Problem isChildAlreadyInList');
-{$ENDIF}
 	end;
 	function getNumChildren (pRelative: pRelativeType): longint;
-{$IFDEF OLDCHILDRENLIST}
-	var
-		resultOld: longint = 1000;
-{$ENDIF}
 	begin
-{$IFDEF OLDCHILDRENLIST}
-		resultOld := pRelative^.nbChildren;
-{$ENDIF}
 		result := pRelative^.childrenList.nbChildren();
-{$IFDEF OLDCHILDRENLIST}
-		if result <> resultOld then
-			writeAndWait ('ERROR ==> Problem getNumChildren');
-{$ENDIF}
 	end;
 	procedure emptyRelativeChildList (pRelative: pRelativeType);
-{$IFDEF OLDCHILDRENLIST}
-	var
-		ind: longint;
-{$ENDIF}
 	begin
-{$IFDEF OLDCHILDRENLIST}
-		for ind := 1 to pRelative^.nbChildren do begin
-			pRelative^.children [ind] := nil;
-		end;
-		pRelative^.nbChildren := 0;
-{$ENDIF}
 		pRelative^.childrenList.Destroy();
 		pRelative^.childrenList := TChildList.Create()
 	end;
 	
 	procedure addChildToRelative (pRelative, pChild: pRelativeType);
 	begin
-{$IFDEF OLDCHILDRENLIST}
-		Inc (pRelative^.nbChildren);
-		pRelative^.children [pRelative^.nbChildren] := pChild;
-{$ENDIF}
 		pRelative^.childrenList.addChild (pChild);
 	end;
 	
 	function getChildFromRelative (pRelative: pRelativeType; ind: longint): pRelativeType;
-{$IFDEF OLDCHILDRENLIST}
-	var
-		resultOld: pRelativeType = nil;
-{$ENDIF}
 	begin
-{$IFDEF OLDCHILDRENLIST}
-		resultOld := pRelative^.children [ind];
-{$ENDIF}
 		result := pRelative^.childrenList.getChild (ind);
-{$IFDEF OLDCHILDRENLIST}
-		if result <> resultOld then
-			writeAndWait ('ERROR ==> Problem getChildFromRelative');
-{$ENDIF}
 	end;
 	
 	procedure checkEndUnions (pEgo: pRelativeType);
@@ -560,7 +545,8 @@ gIndMother: longint = 0;
                     yearEndUnion2 := getYearEndUnion(pPartner, indUnionPartner);
                     ageEndUnion2 := getAgeEndUnion(pPartner, indUnionPartner);
 					if abs (yearEndUnion1 - yearEndUnion2) > 0.00001 then begin
-	                    if reportFailure (chk_kin_yearEndUnionIndividuals, [yearEndUnion1-yearEndUnion2, pRelative^.indNumber, pPartner^.indNumber]) then breakOnFailure;
+	                    if reportFailure (chk_kin_yearEndUnionIndividuals, [yearEndUnion1-yearEndUnion2, pRelative^.indNumber, pPartner^.indNumber]) then
+	                    	breakOnFailure;
 	                end;
 					case getCauseEndUnion (pRelative, indUnion) of
 						end_by_death:
@@ -569,15 +555,18 @@ gIndMother: longint = 0;
 								if (abs (pRelative^.yearDeath - getYearEndUnion(pRelative, indUnion)) > 0.00001) then begin
 									yearEndUnion1 := getYearEndUnion(pRelative, indUnion);
 									setYearEndUnion (pRelative, indUnion, pRelative^.yearDeath);
-                                    if reportFailure (chk_kin_diffBetweenYearEnd, [yearEndUnion1, pRelative^.yearDeath]) then breakOnFailure;
+                                    if reportFailure (chk_kin_diffBetweenYearEnd, [yearEndUnion1, pRelative^.yearDeath]) then
+                                    	breakOnFailure;
 								end;
 								// the kin should have died before her/his partner;
 								if pRelative^.yearDeath > pPartner^.yearDeath then begin
 									// bad
-                                    if reportFailure (chk_kin_endUnionByDeath, [pPartner^.yearDeath, pRelative^.yearDeath]) then breakOnFailure;
+                                    if reportFailure (chk_kin_endUnionByDeath, [pPartner^.yearDeath, pRelative^.yearDeath]) then
+                                    	breakOnFailure;
 								end;
 								if abs (getYearEndUnion(pRelative, indUnion) - getYearEndUnion(pPartner, indUnionPartner)) > 0.00001 then begin
-				                    if reportFailure (chk_kin_relativePartnerDiffYear, [getYearEndUnion(pPartner, indUnionPartner), getYearEndUnion(pRelative, indUnion)]) then breakOnFailure;
+				                    if reportFailure (chk_kin_relativePartnerDiffYear, [getYearEndUnion(pPartner, indUnionPartner), getYearEndUnion(pRelative, indUnion)]) then
+				                    	breakOnFailure;
 									setYearEndUnion (pPartner, indUnionPartner, getYearEndUnion(pRelative, indUnion));
 								end;
 							end;
@@ -585,39 +574,46 @@ gIndMother: longint = 0;
 							begin
 								// partner's  year of death and of end of union should be the same
 								if abs (pPartner^.yearDeath - getYearEndUnion(pPartner, indUnionPartner)) > 0.00001 then begin
-                                    if reportFailure (chk_kin_deathEndUnionDiff, [pPartner^.yearDeath, getYearEndUnion(pPartner, indUnionPartner)]) then breakOnFailure;
+                                    if reportFailure (chk_kin_deathEndUnionDiff, [pPartner^.yearDeath, getYearEndUnion(pPartner, indUnionPartner)]) then
+                                    	breakOnFailure;
 									setYearEndUnion (pPartner, indUnionPartner, pPartner^.yearDeath);
 								end;
 								// kin should have died after the partner (and partner's death is the master);
 								if pRelative^.yearDeath < pPartner^.yearDeath then begin
 									// bad
-                                    if reportFailure (chk_kin_diedAfterRelativeWho, [pPartner^.yearDeath, pRelative^.yearDeath]) then breakOnFailure;
+                                    if reportFailure (chk_kin_diedAfterRelativeWho, [pPartner^.yearDeath, pRelative^.yearDeath]) then
+                                    	breakOnFailure;
 									pRelative^.yearDeath := pPartner^.yearDeath;
 								end;
 								if abs (getYearEndUnion(pRelative, indUnion) - getYearEndUnion(pPartner, indUnionPartner)) > 0.00001 then begin
-                                	if reportFailure (chk_kin_partnerEndUnionDiff, [getYearEndUnion(pPartner, indUnionPartner), getYearEndUnion(pRelative, indUnion)]) then breakOnFailure;
+                                	if reportFailure (chk_kin_partnerEndUnionDiff, [getYearEndUnion(pPartner, indUnionPartner), getYearEndUnion(pRelative, indUnion)]) then
+                                		breakOnFailure;
 									setYearEndUnion (pRelative, indUnion, getYearEndUnion(pPartner, indUnionPartner));
 								end;
 							end;
 						end_by_separation:
 							begin
 								if pRelative^.yearDeath < getYearEndUnion(pRelative, indUnion) then begin
-                                	if reportFailure (chk_kin_relativeDiedBeforeSeparation, [pRelative^.yearDeath, getYearEndUnion(pRelative, indUnion)]) then breakOnFailure;
+                                	if reportFailure (chk_kin_relativeDiedBeforeSeparation, [pRelative^.yearDeath, getYearEndUnion(pRelative, indUnion)]) then
+                                		breakOnFailure;
 									setYearEndUnion (pRelative, indUnion, pRelative^.yearDeath);
 								end;
 								if pPartner^.yearDeath < getYearEndUnion(pPartner, indUnionPartner) then begin
-                                	if reportFailure (chk_kin_partnerDiedBeforeSeparation, [pPartner^.yearDeath, getYearEndUnion(pPartner, indUnionPartner)]) then breakOnFailure;
+                                	if reportFailure (chk_kin_partnerDiedBeforeSeparation, [pPartner^.yearDeath, getYearEndUnion(pPartner, indUnionPartner)]) then
+                                		breakOnFailure;
 									setYearEndUnion (pPartner, indUnionPartner, pPartner^.yearDeath);
 								end;
 								if abs (getYearEndUnion(pRelative, indUnion) - getYearEndUnion(pPartner, indUnionPartner)) > 0.00001 then begin
-                                	if reportFailure (chk_kin_relativeEndUnionDiff, [getYearEndUnion(pRelative, indUnion), getYearEndUnion(pPartner, indUnionPartner)]) then breakOnFailure;
+                                	if reportFailure (chk_kin_relativeEndUnionDiff, [getYearEndUnion(pRelative, indUnion), getYearEndUnion(pPartner, indUnionPartner)]) then
+                                		breakOnFailure;
 									// kin's year value is the master
 									setYearEndUnion (pPartner, indUnionPartner, getYearEndUnion(pRelative, indUnion));
 								end;
 							end;
 					end; // end case
 					if checkFalse (chk_kin_diffEndUnionEvenAfter, abs (getYearEndUnion(pRelative, indUnion) - getYearEndUnion(pPartner, indUnionPartner)) > 0.00001,
-							['ego ', pEgo^.indNumber, ', kin ', pRelative^.indNumber]) then breakOnFailure;
+							['ego ', pEgo^.indNumber, ', kin ', pRelative^.indNumber]) then
+						breakOnFailure;
 				end;
 			end;
 			pRelative := pRelative^.nextRelative;
@@ -660,25 +656,9 @@ gIndMother: longint = 0;
 	procedure addLastPartner (pRelative, pPartner: pRelativeType);
 	var
 		Uinfo: pUnionInfoType = nil;
-{$IFDEF addOldUnionType}
-		i: longint = 1;
-		ageEndUnion: double;
-{$ENDIF}
 	begin
 		if (pRelative = nil) or (pPartner = nil) then
 			exit;
-{$IFDEF addOldUnionType}
-if (pRelative^.ageDeath < 1) or (pPartner^.ageDeath < 1) then
-	writeAndWait ('ERROR ==> BAD BAD: age at death bad for partners in addLastPartner');
-		while (i <= kMaxNbUnion) and (pRelative^.partners [i] <> nil) do
-		// we search for an empty slot
-			Inc (i);
-		if (i > kMaxNbUnion) then {problem}
-			writeAndWait ('WARNING ==> We have a person with more partners than allowed by the program in addLastPartner!!');
-		// we store the reference to the partner
-		pRelative^.partners [i] := pPartner;
-		pRelative^.nUnions := i;
-{$ENDIF}
 		UInfo := getLastUnionInfo (pRelative);
 		if (UInfo = nil) then
 			UInfo := newUnionInfo (pRelative)
@@ -687,10 +667,6 @@ if (pRelative^.ageDeath < 1) or (pPartner^.ageDeath < 1) then
 			UInfo := UInfo^.next;
 		end;
 		UInfo^.partner := pPartner;
-{$IFDEF addOldUnionType}
-		if (pRelative^.partners [pRelative^.nUnions] <> getUnionInfoByIndex (pRelative, pRelative^.nUnions)^.partner) then
-			writeAndWait ('ERROR ==> BAD BAD: partner wrong');
-{$ENDIF}
 	end;
 	procedure addChildToParent (pRelative, pChild: pRelativeType);
 	var
@@ -818,6 +794,17 @@ end;
 		SetLength (g_fertilityEgos, nCohorts);
 		SetLength (g_fertilityEgoPartners, nCohorts);
 		SetLength (g_NumChildrenEgos, nCohorts);
+		SetLength (g_SibGrowthNum, nCohorts);
+		SetLength (g_SibGrowthDen, nCohorts);
+		for indCohort := 0 to nCohorts - 1 do begin
+			g_SibGrowthNum [indCohort] := 0;
+			g_SibGrowthDen [indCohort] := 0;
+		end;
+		FillChar (gDK_expo, SizeOf (gDK_expo), 0);
+		FillChar (gDK_births, SizeOf (gDK_births), 0);
+		gDK_birthsBySex [man] := 0;
+		gDK_birthsBySex [woman] := 0;
+		gDK_nEgos := 0;
 		SetLength (g_NumChildrenEgoPartners, nCohorts);
 		SetLength (g_DistNbChildren, nCohorts);
 		SetLength (g_UnionTable, nCohorts);
@@ -884,6 +871,54 @@ end;
 		relativeDiedBefore := ageEndUnion < pRelativeOne^.ageDeath;
 	end;
 	
+	procedure addEgoToDemoKinTables (pEgo: pRelativeType);
+	{The exposure and the births of one female ego, by single year of age and by parity:
+	 her parity is k from her k-th birth (from her birth for k = 0) to the next birth or to her
+	 death, and a birth is counted at the parity she had before it, the children of a multiple
+	 birth one after the other. The ages are those of her life history, in decimal years.}
+	var
+		nB, ind, ind2, k, a: longint;
+		agesB: array of double;
+		tmp, s, e, death: double;
+		pChild: pRelativeType;
+	begin
+		if (pEgo^.gender <> woman) or (pEgo^.ageDeath < 0) then exit;
+		Inc (gDK_nEgos);
+		death := min (pEgo^.ageDeath, kDKMaxAge + 1);
+		nB := getNumChildren (pEgo);
+		SetLength (agesB, nB);
+		for ind := 1 to nB do begin
+			pChild := getChildFromRelative (pEgo, ind);
+			agesB [ind - 1] := pChild^.ageMotherAtChildbirth;
+			gDK_birthsBySex [pChild^.gender] := gDK_birthsBySex [pChild^.gender] + 1;
+		end;
+		for ind := 1 to nB - 1 do begin
+			tmp := agesB [ind];
+			ind2 := ind - 1;
+			while (ind2 >= 0) and (agesB [ind2] > tmp) do begin
+				agesB [ind2 + 1] := agesB [ind2];
+				Dec (ind2);
+			end;
+			agesB [ind2 + 1] := tmp;
+		end;
+		for ind := 0 to nB - 1 do begin
+			a := trunc (agesB [ind]);
+			if (a >= 0) and (a <= kDKMaxAge) then
+				gDK_births [a, min (ind, kDKMaxParity)] := gDK_births [a, min (ind, kDKMaxParity)] + 1;
+		end;
+		for k := 0 to nB do begin
+			if k = 0 then s := 0 else s := agesB [k - 1];
+			if k < nB then e := agesB [k] else e := death;
+			if e > death then e := death;
+			if e <= s then continue;
+			a := trunc (s);
+			while (a <= kDKMaxAge) and (a < e) do begin
+				gDK_expo [a, min (k, kDKMaxParity)] := gDK_expo [a, min (k, kDKMaxParity)] + min (e, a + 1) - max (s, a);
+				Inc (a);
+			end;
+		end;
+		SetLength (agesB, 0);
+	end;
 	procedure addToTFRtables(pEgo: pRelativeType);
 	var
 		egoMother, egoSibling, partner: pRelativeType;
@@ -997,7 +1032,7 @@ end;
 				end else begin
 					// ego's death (but this case should have been already taken into account with end_by_death)
  					Inc (g_UnionMultiState [indCohort, aSex, cm_death_firstUnion, ageDeath]);
-					breakOnFailure;
+					if reportFailure (chk_kin_firstUnionEndCause, ['ego ', pEgo^.indNumber]) then breakOnFailure;
  				end;
 			end else
 				Inc (g_UnionMultiState [indCohort, aSex, cm_death_single, ageDeath]);
@@ -1031,11 +1066,29 @@ end;
 			ageFecund: longint;
 			aSex: Sex;
 			egoChild: pRelativeType;
-pRelative, pMother: pRelativeType;
+			pRelative, pMother: pRelativeType;
+			rGrowth, sumBirthWeights: double;
+			indChild: longint;
 		begin
 			// 1. number of children for egos who survive up to ageLimit
 			if (pEgo^.ageDeath >= ageLimit) then
 				Inc (g_NumChildrenEgos[indCohort, pEgo^.gender, getNumChildren (pEgo)]);
+			{the sums for the target of the mothers' fertility under growth. Each birth of a woman
+			 alive at 50 is weighted by exp(-r a), a being her age at that birth, because in a
+			 stable population the cohort of a mother who bears a child in a given year at age a is
+			 in proportion exp(-r a). Outside a stable population r is taken as zero}
+			if (pEgo^.ageDeath >= ageLimit) and (pEgo^.gender = woman) then begin
+				if StablePopulation() then
+					rGrowth := getCohort_p (pEgo^.cohort)^.r
+				else
+					rGrowth := 0;
+				sumBirthWeights := 0;
+				for indChild := 1 to getNumChildren (pEgo) do
+					sumBirthWeights := sumBirthWeights +
+						exp (-rGrowth * getChildFromRelative (pEgo, indChild)^.ageMotherAtChildbirth);
+				g_SibGrowthNum [indCohort] := g_SibGrowthNum [indCohort] + getNumChildren (pEgo) * sumBirthWeights;
+				g_SibGrowthDen [indCohort] := g_SibGrowthDen [indCohort] + sumBirthWeights;
+			end;
 			// 2. Person-year and childbirth by age to compute rates
 			{adding persons' years}
 			for ageFecund := low(fecundAges) to high(fecundAges) do begin
@@ -1111,12 +1164,23 @@ pRelative, pMother: pRelativeType;
 			egoAddPersonsAndBirths (pEgo, 50, indCohort)
 		else
 			egoAddPersonsAndBirths (pEgo, 60, indCohort);
+		if g_GENPARAM.DEMOKIN_INPUT.value or g_GENPARAM.SOCSIM_INPUT.value then
+			addEgoToDemoKinTables (pEgo);
 		// Fertility of ego's partners
 		if (pEgo^.nUnions > 0) then begin
 			for indUnion := 1 to pEgo^.nUnions do begin
 				partner := getPartner (pEgo, indUnion);
 if checkFalse (chk_kin_partnerNilAddWoman, partner = nil,
 		[]) then breakOnFailure;
+				{The partner is followed to 50 if a woman and to 60 if a man, as ego is
+				 just above. Only the partner's children present in the network are counted: see
+				 the note written under the table of TFR_egoPartners when repartnering is in force.}
+				if (partner <> nil) then begin
+					if (partner^.gender = woman) then
+						egoPartnerAddPersonsAndBirths (partner, 50, indCohort)
+					else
+						egoPartnerAddPersonsAndBirths (partner, 60, indCohort);
+				end;
 			end;
 		end;
 	end; {addToTFRtables}
@@ -1517,10 +1581,12 @@ if checkFalse (chk_kin_partnerNilAddWoman, partner = nil,
 		TFR_input, TFR_adjusted, TFR_output: double;
 		TFR1PLUS_egoMothers, TFR_egoMothers_NC: array of array [sex] of double;
 		TFR_egos, TFR1PLUS_egos, TFR_egos_NC, VAR_egos: array of array [Sex] of double;
+		TFR_Siblings_r: double;	{target of TFR1+_egosMother in a stable population growing at rate r}
 		TFR_egoPartners, TFR_egoPartners_NC: array of array [Sex] of double;
 		MotherLookup: string;
 		TFR, VARIANCE: array [sex] of array [StatusAge50] of double;
 		ind: longint;
+		repartneringInForce: boolean = false;	{is any repartnering risk above zero in a cohort?}
 		
 	begin
 		nCohorts := length(gCohortSet);
@@ -1619,12 +1685,14 @@ if checkFalse (chk_kin_partnerNilAddWoman, partner = nil,
 				sumEgoPartners := 0;
 				for indChildren := 0 to kMaxNbChildren do begin
 					sumEgos := sumEgos + g_NumChildrenEgos [indCohort, aSex, indChildren];
-					sumEgoMothers := sumEgoMothers + g_NumChildrenEgoMothers [indCohort, aSex, indChildren];
+					if g_InfoParents then
+						sumEgoMothers := sumEgoMothers + g_NumChildrenEgoMothers [indCohort, aSex, indChildren];
 					sumEgoPartners := sumEgoPartners + g_NumChildrenEgoPartners [indCohort, aSex, indChildren];
 					TFR_egos_NC [indCohort, aSex] := TFR_egos_NC [indCohort, aSex] +
 						indChildren * g_NumChildrenEgos [indCohort, aSex, indChildren];
-					TFR_egoMothers_NC [indCohort, aSex] := TFR_egoMothers_NC [indCohort, aSex] +
-						indChildren * g_NumChildrenEgoMothers [indCohort, aSex, indChildren];
+					if g_InfoParents then
+						TFR_egoMothers_NC [indCohort, aSex] := TFR_egoMothers_NC [indCohort, aSex] +
+							indChildren * g_NumChildrenEgoMothers [indCohort, aSex, indChildren];
 					TFR_egoPartners_NC [indCohort, aSex] := TFR_egoPartners_NC [indCohort, aSex] +
 						indChildren * g_NumChildrenEgoPartners [indCohort, aSex, indChildren];
 					VAR_egos [indCohort, aSex] := VAR_egos [indCohort, aSex] +
@@ -1693,10 +1761,14 @@ if checkFalse (chk_kin_partnerNilAddWoman, partner = nil,
 					'Variance Fert.', tab,
 					'TFR1+_egosMother', tab,
 					'TFR_Siblings', tab,
-					'TFR_egoPartners'
+					'TFR_egoPartners', tab,
+					'TFR_Siblings_r'
 					], col_header, writeToFile);
 		for indCohort := 0 to nCohorts - 1 do begin
 			cohort := gCohortSet[indCohort];
+			TFR_Siblings_r := 0;
+			if g_SibGrowthDen [indCohort] > 0 then
+				TFR_Siblings_r := g_SibGrowthNum [indCohort] / g_SibGrowthDen [indCohort];
 			for aSex := man to woman do begin
 				fileScreenWriteLn (gOutFileKin,
 							[
@@ -1706,11 +1778,34 @@ if checkFalse (chk_kin_partnerNilAddWoman, partner = nil,
 							VAR_egos[indCohort, aSex], tab,
 							TFR_egoMothers_NC[indCohort, aSex], tab,
 							TFR_egos_NC[indCohort, aSex] + VAR_egos[indCohort, aSex] / TFR_egos_NC[indCohort, aSex], tab,
-							TFR_egoPartners_NC[indCohort, aSex]
+							TFR_egoPartners_NC[indCohort, aSex], tab,
+							TFR_Siblings_r
 							], col_table, writeToFile);
 			end;
 		end;
 		EndTableWithHeader();
+		{TFR_Siblings is m + var / m, the fertility of the mothers of egos that a correct backward
+		 algorithm recovers when the growth rate is zero. TFR_Siblings_r is the same target in the
+		 stable population growing at rate r: births are weighted by exp(-r a), which gives fewer
+		 mothers from the older cohorts, and the value is computed from the female egos alive at 50,
+		 so it is the same on the rows of both sexes. It replaces the fitted correction exp(1.2 r)}
+		if StablePopulation() then
+			fileScreenWriteLn (gOutFileKin, ['Note: TFR_Siblings_r is the value that TFR1+_egosMother should ',
+				'reach in the stable population; TFR_Siblings is the same value for a growth rate of zero'], col_none, writeToFile);
+		{TFR_egoPartners is the mean number of children, present in the kinship network, of
+		 ego's partners who were themselves alive at 50 (a woman) or 60 (a man); its rows give the sex
+		 of the partner, not of ego. A man exists only from the union for which he was created, and the
+		 children a partner had in a union other than the one with ego may not be in the network,
+		 so with repartnering in force the value can be too low. Say so under the table.}
+		for indCohort := 0 to nCohorts - 1 do
+			if (getCohort_p (gCohortSet[indCohort])^.dp[repartnering_men_par].value > 0) or
+			   (getCohort_p (gCohortSet[indCohort])^.dp[repartnering_women_par].value > 0) or
+			   (getCohort_p (gCohortSet[indCohort])^.dp[repartnering_wid_men_par].value > 0) or
+			   (getCohort_p (gCohortSet[indCohort])^.dp[repartnering_wid_women_par].value > 0) then
+				repartneringInForce := true;
+		if repartneringInForce then
+			fileScreenWriteLn (gOutFileKin, ['Note: repartnering is in force, so TFR_egoPartners counts only ',
+				'the children of a partner that are in the kinship network and may be too low'], col_none, writeToFile);
 				
 		fileScreenWriteLn (gOutFileKin, ['Fertility of female egos who entered at least one union and were living at age 50'], col_none, writeToFile);
 		fileScreenWriteLn (gOutFileKin,
@@ -1722,6 +1817,7 @@ if checkFalse (chk_kin_partnerNilAddWoman, partner = nil,
 					'TFR_Kinship', tab
 					], col_header, writeToFile);
 		for indCohort := 0 to nCohorts - 1 do begin
+			cohort := gCohortSet[indCohort];
 			calcFertility_NC (g_DistNbChildren[indCohort, allStates50], TFR[woman, allStates50], VARIANCE[woman, allStates50]);
 			calcFertility_NC (g_DistNbChildren[indCohort, alive50EverInUnion], TFR[woman, alive50EverInUnion], VARIANCE[woman, alive50EverInUnion]);
 			calcFertility_NC (g_DistNbChildren[indCohort, aliveWithFirstPartner50], TFR[woman, aliveWithFirstPartner50], VARIANCE[woman, aliveWithFirstPartner50]);
@@ -1785,6 +1881,8 @@ if checkFalse (chk_kin_partnerNilAddWoman, partner = nil,
 		SetLength (g_fertilityEgosWithAtLeastOneChild, 0);
 		SetLength (g_fertilityEgos, 0);
 		SetLength (g_NumChildrenEgos, 0);
+		SetLength (g_SibGrowthNum, 0);
+		SetLength (g_SibGrowthDen, 0);
 		SetLength (g_DistNbChildren, 0);
 		SetLength (g_UnionTable, 0);
 		if g_InfoParents then begin
@@ -2250,6 +2348,7 @@ end;
 	{Get exact woman age at union based on age at union woman in integer or age at union of a partner}
 	var
 		indUnion, indUnionSelected, numPossibleGrooms, ageUnion: longint;
+		distance, bestDistance: longint;	{the union nearest in age, when none is at the age asked}
 		setGrooms: set of char;
 		sexSel: Sex;
 		womanMemBlock: TPersonMemoryBlock;
@@ -2277,8 +2376,30 @@ end;
 		if numPossibleGrooms > 1 then begin
 			indUnionSelected := longint ( elementInSet (setGrooms, trunc (randomGenerator.alea (0, numPossibleGrooms-0.0000000001))) );
 		end;
-if checkFalse (chk_kin_possibleGroomExists, (numPossibleGrooms = 0) or (indUnionSelected = 0),
-		[]) then breakOnFailure;
+		{No union at the age at union the index gave (the age may have been clamped into the
+		 axis of the index): the union nearest in age is taken, and the case is counted in the
+		 verification table and named in the log. Without this, indUnionSelected stayed 0 and the
+		 line below read the union of index -1. A woman with no union at all cannot be in a bride
+		 index, so that case stops the run with its reason.}
+		bestDistance := 0;
+		if (indUnionSelected = 0) then begin
+			if (womanMemBlock.unionStates.nbUnions = 0) then begin
+				if reportFailure (chk_kin_possibleGroomExists, ['woman ', womanMemBlock.idPerson, ': no union at all']) then
+					breakOnFailure;
+				myHalt (['getAgeUnionSelected: woman ', womanMemBlock.idPerson, ' of a bride index has no union']);
+			end;
+			bestDistance := maxLongint;
+			for indUnion := 1 to womanMemBlock.unionStates.nbUnions do begin
+				distance := abs (trunc (womanMemBlock.unionStates.Unions [indUnion - 1].ages[le_union, sexSel]) - ageUnion);
+				if (distance < bestDistance) then begin
+					bestDistance := distance;
+					indUnionSelected := indUnion;
+				end;
+			end;
+		end;
+		checkFalse (chk_kin_possibleGroomExists, (numPossibleGrooms = 0),
+				['woman ', womanMemBlock.idPerson, ', age at union asked ', ageUnion,
+				 ', union ', indUnionSelected, ' taken, ', bestDistance, ' years away']);
 if (indUnionSelected > 9) then
 	writeAndWait ('WARNING ==> indUnionSelected greater than 6 in getAgeUnionSelected');
 		result := womanMemBlock.unionStates.Unions [indUnionSelected - 1].ages[le_union, woman];
@@ -2297,9 +2418,11 @@ if (indUnionSelected > 9) then
 		nAges, indTried, step, ageUnionWomanIndAsked: longint;
 	begin
 		cohortWomanInd := lookInBridesRange (cohortWoman);
-		ageUnionWomanInd := min (kMaxAgeUnion_women, max(ageUnionWoman, kMinAgeUnion_women)) - kMinAgeUnion_women;
-if checkFalse (chk_kin_ageUnionWomanIndex, (ageUnionWomanInd < 0) or ( ageUnionWomanInd >= length(g_RangeBridesNb[cohortWomanInd]) ),
-		[]) then breakOnFailure;
+		{the clamp into the axis of the index is now counted and named in the log}
+		ageUnionWomanInd := ageUnionWoman - kMinAgeUnion_women;
+		checkFalse (chk_kin_ageUnionWomanIndex, (ageUnionWomanInd < 0) or (ageUnionWomanInd > high (g_RangeBridesNb [cohortWomanInd])),
+				['bride looked up in cohort ', cohortWoman, ' at age ', ageUnionWoman]);
+		ageUnionWomanInd := min (high (g_RangeBridesNb [cohortWomanInd]), max (0, ageUnionWomanInd));
 		{Look for a bride with approximately the same age at union. This loop used to be
 		 unbounded: it stepped the age index up or down until it found a non empty cell, with
 		 nothing stopping it at the ends of the array. One thinly populated cohort would have
@@ -2394,6 +2517,68 @@ if checkFalse (chk_kin_ageUnionWomanIndex, (ageUnionWomanInd < 0) or ( ageUnionW
 		cohortInd := cohortMan - (gFirstCohortGrooms - kStateRangeLengthLimit);
 		cohortInd := min (length (gStateGroomsByAge) - 1, max (0, cohortInd));
 		InterLockedIncrement (gStateGroomsByAge [cohortInd, groomAgeBand (ageUnionMan)]);
+	end;
+
+	const
+		kNearestGroomRows = 3;		{the covered cohorts a groom born outside them draws from}
+		kCoveredRowShare = 0.25;	{a row is covered when it has at least this share of the
+									 median of the rows that have any bride}
+		kCoveredRowMinimum = 100;	{and at least this number of brides}
+
+	{Which rows of the index of brides by groom cohort can answer a groom. A row is covered
+	 when its brides, all ages at union together, are at least kCoveredRowShare of the median row
+	 and at least kCoveredRowMinimum. The covered rows are taken as one block from the first such
+	 row to the last. Under a stable population every groom is looked up in one cohort, and the
+	 whole range is left as it is.}
+	procedure setCoveredGroomRows;
+	var
+		nRows, row, ind, tmp, nNonEmpty: longint;
+		totals, sorted: array of longint;
+		median, threshold: double;
+	begin
+		nRows := length (g_RangeBridesForGrooms_Nb);
+		gFirstCoveredGroomRow := 0;
+		gLastCoveredGroomRow := nRows - 1;
+		gGroomsOutsideCoveredRows := 0;
+		if StablePopulation () or (nRows = 0) then
+			exit;
+		setLength (totals{%H-}, nRows);
+		setLength (sorted{%H-}, 0);
+		nNonEmpty := 0;
+		for row := 0 to nRows - 1 do begin
+			totals [row] := 0;
+			for ind := 0 to high (g_RangeBridesForGrooms_Nb [row]) do
+				totals [row] := totals [row] + g_RangeBridesForGrooms_Nb [row, ind];
+			if (totals [row] > 0) then begin
+				Inc (nNonEmpty);
+				setLength (sorted, nNonEmpty);
+				sorted [nNonEmpty - 1] := totals [row];
+			end;
+		end;
+		if (nNonEmpty = 0) then
+			exit;
+		{the median of the rows that have any bride, by a plain insertion sort: a few hundred rows}
+		for row := 1 to nNonEmpty - 1 do begin
+			ind := row;
+			while (ind > 0) and (sorted [ind - 1] > sorted [ind]) do begin
+				tmp := sorted [ind]; sorted [ind] := sorted [ind - 1]; sorted [ind - 1] := tmp;
+				Dec (ind);
+			end;
+		end;
+		median := sorted [nNonEmpty div 2];
+		threshold := max (kCoveredRowMinimum, kCoveredRowShare * median);
+		gFirstCoveredGroomRow := 0;
+		while (gFirstCoveredGroomRow < nRows - 1) and (totals [gFirstCoveredGroomRow] < threshold) do
+			Inc (gFirstCoveredGroomRow);
+		gLastCoveredGroomRow := nRows - 1;
+		while (gLastCoveredGroomRow > gFirstCoveredGroomRow) and (totals [gLastCoveredGroomRow] < threshold) do
+			Dec (gLastCoveredGroomRow);
+		memoWriteLn (['Brides for grooms born ', gFirstCohortGrooms + gFirstCoveredGroomRow, ' to ',
+				gFirstCohortGrooms + gLastCoveredGroomRow, ' (each of these cohorts has at least ',
+				round (threshold), ' brides); a groom born outside takes his bride from one of the ',
+				kNearestGroomRows, ' nearest of these cohorts']);
+		setLength (totals, 0);
+		setLength (sorted, 0);
 	end;
 
 	{groomWarning below is the text of the groom range warning, kept in a variable because it
@@ -2614,7 +2799,14 @@ if checkFalse (chk_kin_ageUnionWomanIndex, (ageUnionWomanInd < 0) or ( ageUnionW
 			for ind := 1 to unionStates.nbUnions do begin
 				ageUnionMan := trunc ( unionStates.Unions [ind - 1].ages[le_union, man] );
 				ageUnionWoman := trunc ( unionStates.Unions [ind - 1].ages[le_union, woman] );
-				ageUnionManInd := max (0, ageUnionMan - kMinAgeUnion_men);
+				{an age at union outside the axis of the groom index is entered at the nearest
+				 age of the axis, and the case is counted in the verification table and named in the log.
+				 The bottom end was already held at 0, silently; the top end had no test.}
+				ageUnionManInd := ageUnionMan - kMinAgeUnion_men;
+				checkFalse (chk_kin_groomIndexAgeClamped, (ageUnionManInd < 0) or (ageUnionManInd > kMaxAgeUnion_men - kMinAgeUnion_men),
+						['groom index: woman ', idPerson, ' born ', cohortWoman, ', union ', ind,
+						 ', man aged ', ageUnionMan]);
+				ageUnionManInd := min (kMaxAgeUnion_men - kMinAgeUnion_men, max (0, ageUnionManInd));
 				InterLockedIncrement (gGroomUnionsSeen);
 				{The union implies a groom born in cohortMan. If that falls outside the groom
 				 cohort range there is nowhere to index it, so the union is skipped.
@@ -2685,6 +2877,12 @@ if checkFalse (chk_kin_ageUnionWomanIndex, (ageUnionWomanInd < 0) or ( ageUnionW
 				for ind := 1 to unionStates.nbUnions do begin
 					ageUnionWoman := trunc ( unionStates.Unions [ind - 1].ages[le_union, woman] );
 					ageUnionWomanInd := ageUnionWoman - kMinAgeUnion_women;
+					{an age at union outside the axis of the bride index is entered at the
+					 nearest age, counted in the verification table and named in the log}
+					checkFalse (chk_kin_brideIndexAgeClamped, (ageUnionWomanInd < 0) or (ageUnionWomanInd > high (g_RangeBridesNb [cohortWomanInd])),
+							['bride index: woman ', idPerson, ' born ', cohortWoman, ', union ', ind,
+							 ', aged ', ageUnionWoman]);
+					ageUnionWomanInd := min (high (g_RangeBridesNb [cohortWomanInd]), max (0, ageUnionWomanInd));
 					
 					if g_RangeBridesNb[cohortWomanInd, ageUnionWomanInd] >= length(g_RangeBridesInfo[cohortWomanInd, ageUnionWomanInd]) then
 						setLength (g_RangeBridesInfo[cohortWomanInd, ageUnionWomanInd], length(g_RangeBridesInfo[cohortWomanInd, ageUnionWomanInd]) + kSetLengthBrides);
@@ -2699,6 +2897,7 @@ if checkFalse (chk_kin_ageUnionWomanIndex, (ageUnionWomanInd < 0) or ( ageUnionW
 	begin
 		result := trunc (yearBirth + age);
 	end;
+
 	procedure addUnionsInfo (womanInd: longint; arrayMothers: boolean = true);
 	// Take all the unions of women and store them in data structures indexed by year of union and age of man at union
 	var
@@ -2712,13 +2911,21 @@ if checkFalse (chk_kin_ageUnionWomanIndex, (ageUnionWomanInd < 0) or ( ageUnionW
 			if unionStates.nbUnions = 0 then exit; // we keep track only of brides
 			for n := 1 to unionStates.nbUnions do begin
 				yearUnion := yearIntFromDatePlusAge (yearBirth, unionStates.Unions [n - 1].ages[le_union, woman]);
-				ageUnionMan := max(kMinAgeUnion_men, trunc (unionStates.Unions [n - 1].ages[le_union, man]));
+				ageUnionMan := trunc (unionStates.Unions [n - 1].ages[le_union, man]);
 				yearUnionInd := yearUnion - gFirstYearUnions;
 				ageUnionManInd := ageUnionMan - kMinAgeUnion_men;
-				if (yearUnionInd < 0) or (yearUnionInd > (gLastYearUnions - gFirstYearUnions + 1)) then begin
-					if reportFailure (chk_kin_unionYearOutRange, []) then breakOnFailure;
-					break;
-				end;
+				{The test of the year let through the index one past the end (it compared
+				 with the number of years rather than the last index), and a union outside the range
+				 ended the loop, so the later unions of the same woman were lost with it. A year or an
+				 age outside the index is now entered at the nearest one, and the case is counted in the
+				 verification table and named in the log.}
+				checkFalse (chk_kin_unionYearOutRange, (yearUnionInd < 0) or (yearUnionInd > high (g_RangeYearUnionsNb)),
+						['woman ', idPerson, ', union ', n, ' in ', yearUnion, ', index of years ',
+						 gFirstYearUnions, ' to ', gLastYearUnions]);
+				yearUnionInd := min (high (g_RangeYearUnionsNb), max (0, yearUnionInd));
+				checkFalse (chk_kin_groomIndexAgeClamped, (ageUnionManInd < 0) or (ageUnionManInd > high (g_RangeYearUnionsNb [yearUnionInd])),
+						['index of unions by year: woman ', idPerson, ', union ', n, ', man aged ', ageUnionMan]);
+				ageUnionManInd := min (high (g_RangeYearUnionsNb [yearUnionInd]), max (0, ageUnionManInd));
 				
 				if g_RangeYearUnionsNb [yearUnionInd, ageUnionManInd] >= length(g_RangeYearUnionsInfo[yearUnionInd, ageUnionManInd]) then
 					setLength (g_RangeYearUnionsInfo[yearUnionInd, ageUnionManInd], length(g_RangeYearUnionsInfo[yearUnionInd, ageUnionManInd]) + kSetLengthUnions);
@@ -2747,7 +2954,9 @@ if checkFalse (chk_kin_ageUnionWomanIndex, (ageUnionWomanInd < 0) or ( ageUnionW
 			while pChild <> nil do begin
 				n := n + 1;
 				calcDateBirth (pChild^.yearBirth, getWomanFromBigArray (womanInd).yearBirth, 0, pChild^.ageMotherAtChildbirth);
-				Inc(gAllBirths[trunc (pChild^.yearBirth)]);
+				{a statistic, so a year outside its array is not counted rather than clamped}
+				if (trunc (pChild^.yearBirth) >= 0) and (trunc (pChild^.yearBirth) <= high (gAllBirths)) then
+					Inc(gAllBirths[trunc (pChild^.yearBirth)]);
 				{Same loss as N35, on the children side: a child born outside the cohort range is
 				 not entered in the birth index and can never be picked as a relative. There is
 				 no exit here, so siblings are not lost with it, but the child is. Counted so
@@ -2812,9 +3021,10 @@ if checkFalse (chk_kin_ageUnionWomanIndex, (ageUnionWomanInd < 0) or ( ageUnionW
 				n := n + 1;
 				calcDateBirth (pCh^.yearBirth, getWomanFromBigArray (womanInd).yearBirth, 0, pCh^.ageMotherAtChildbirth);
 				indUnionWoman := pCh^.motherUnionNumber;
-				ageUnionWomanInd := trunc (getWomanFromBigArray (womanInd).unionStates.Unions [indUnionWoman - 1].ages[le_union, woman]) - kMinAgeFert;
+				ageUnionWomanInd := trunc (getWomanFromBigArray (womanInd).unionStates.Unions [indUnionWoman - 1].ages[le_union, woman]) - kMinAgeUnion_women;
 				if (trunc (pCh^.yearBirth) >= gFirstCohortAncestorsChildren) and
-					(trunc (pCh^.yearBirth) <= gLastCohortAncestorsChildren) then begin
+					(trunc (pCh^.yearBirth) <= gLastCohortAncestorsChildren) and
+					(ageUnionWomanInd >= 0) and (ageUnionWomanInd <= high (RangeBirthsBACKFORNb [0])) then begin
 					indCohort := trunc (pCh^.yearBirth) - gFirstCohortAncestorsChildren;
 					if RangeBirthsBACKFORNb[indCohort, ageUnionWomanInd] >=
 						length(RangeBirthsBACKFORInfo[indCohort, ageUnionWomanInd]) then
@@ -3103,6 +3313,7 @@ if checkFalse (chk_kin_valueAgeUnionWomanGMenWomen, (ageWomanInd < kNotDefined) 
 		ageChildren: TabCompFertAge;
 		indWoman, nbChildren, idWoman: longint;
 		isThreaded: boolean;
+		yearBirthWoman: double;
 	begin
 		{We build the list of women possible mothers or brides
 		We do it for each cohort separately. We have a number of women by cohort
@@ -3125,7 +3336,11 @@ end;
 				unionStates := TUnionsType.Create(pData^.pDemReg^.yearOfBirth.value * 100000 + indWoman, woman)
 			else
 				unionStates := TUnionsType.Create(gIndMother, woman);
+			{her date of birth first (it was drawn in TPersonMemoryBlock.Create, after her
+			 fertility), so that each child's death is drawn from the regime of its own cohort}
+			yearBirthWoman := pData^.cohort + randomGenerator.alea (0, 0.9999999999999999);
 				
+{$push}{$warn 5057 off}	{ageChildren is filled by calcCompleteFertilityWoman, which empties it for a new reproductive life}
 			nbChildren := calcCompleteFertilityWoman(
 								randomGenerator,
 								pData^.pDemReg,
@@ -3135,16 +3350,17 @@ end;
 									pData^.pDemReg^.pCurrUnionInfo^.prop_cel_women, kNoSinglehood),
 								1,
 								unionStates,
-								ageChildren,
+								ageChildren{%H-},
 								pChildrenList,
 								unionStates.fecundLife,
 								nil,
 								gNilBlock,
 								false,
-								nil,
 								kNewReproductiveLife,
-								isThreaded
+								isThreaded,
+								yearBirthWoman
 							);
+{$pop}
 			if g_GENPARAM.MULTITHREADING.value and g_GENPARAM.MULTITHREADING_INITMOTHERHOOD.value and (gMaxThreads > 1) then begin
 				idWoman := indWoman + 1;
 			end else begin
@@ -3155,7 +3371,7 @@ end;
 						TPersonMemoryBlock.Create(
 						// when in a thread, idWoman is specific for each cohort: important for multithreading
 						randomGenerator, idWoman,
-						pData^.cohort, nbChildren, unionStates, pChildrenList, nil)
+						pData^.cohort, nbChildren, unionStates, pChildrenList, 0.0, true, yearBirthWoman)
 					) then
 				exit;
 			disposeChild (pChildrenList);
@@ -3277,6 +3493,7 @@ end;
         numCohortsLeft: longint = 0;
         offsetCohort: longint = 0;
         nCohorts: longint;
+		workerError: string = '';	{the first exception a worker ended on}
 	begin
         nCohorts := lastCohort - firstCohort + 1;
         numThreadsUsed := min (nCohorts, gMaxThreads);
@@ -3318,10 +3535,24 @@ end;
 			BigCohortWomenThreads[ind].Start;
 		for ind := Low(BigCohortWomenThreads) to High(BigCohortWomenThreads) do begin
 			BigCohortWomenThreads[ind].WaitFor;
+			{An exception that ends Execute is kept by TThread in FatalException and the thread simply
+			 ends: the women of that worker were missing and the run went on. It is now raised again
+			 here, in the thread that waits, once every worker has ended.}
+			if (BigCohortWomenThreads[ind].FatalException <> nil) and (workerError = '') then begin
+				if (BigCohortWomenThreads[ind].FatalException is Exception) then
+					workerError := Exception (BigCohortWomenThreads[ind].FatalException).Message
+				else
+					workerError := BigCohortWomenThreads[ind].FatalException.ClassName;
+			end;
 			BigCohortWomenThreads[ind].Free;
 			BigCohortWomenThreads[ind] := nil;
 		end;
 		setLength (BigCohortWomenThreads, 0);
+		if (workerError <> '') then begin
+			for ind := low(cohortArrayOfWomen) to high(cohortArrayOfWomen) do
+				cohortArrayOfWomen [ind].Destroy;
+			raise EKinFertStop.Create ('a worker of the pool of ' + womenBridesType + ' failed: ' + workerError);
+		end;
 		// copy women of each cohort collection to the big table of women
 		for ind := low(cohortArrayOfWomen) to high(cohortArrayOfWomen) do begin
 			for indWoman := 1 to cohortArrayOfWomen [ind].numPersons() do begin
@@ -3391,6 +3622,24 @@ end;
 		alg: longint;
 	begin
 		if g_GENPARAM.motherAlgorithm.readInConfigFile then begin
+// ==> Claude level 5  KF-081 CHECK-MEDIUM
+//   KF-081: The mother algorithms against the criterion
+//   For each of the five settings, the mean number of children of the mothers found by the backward
+//   search satisfies the mean-variance relation of the forward distribution with the growth
+//   correction (annex in JASS/). The default algorithm is the control. Expected to fire sometimes:
+//   womenFoundInBackfor, backforAgeDrawnAgain; expected silent: backforAgeChildbearing,
+//   camsimParityIndexEmpty.
+//   First run, 12 November 2026, after KF-172. One configuration (cohort 2000, default regime, 4000
+//   women, 4000 egos, fixed random sequence, one thread; growth rate -5.96 per thousand, so the
+//   correction factor e^(1.2 r) is 0.993). Female egos; m1egos is TFR1+_egosMother of the kinship
+//   results. The target m + var/m, computed from the 4000 women of the fertility part, common to all
+//   runs, is 2.75; each run's own female egos give the last column.
+//   | Algorithm | m1egos | corrected | m + var/m of the run's egos | |---|---|---|---| | KINFERT |
+//   2.792 | 2.772 | 2.766 | | BACKFOR | 3.509 | 3.484 | 2.844 | | BACKFOR_MIXED | 2.874 | 2.854 |
+//   2.886 | | CAMSIM_1987 | 2.386 | 2.369 | 2.862 | | CAMSIM_1993 | 2.816 | 2.796 | 2.865 | |
+//   CAMSIM_1993, age at union bounded | 2.794 | 2.774 | 2.837 |
+//   (the rest of the description is in the checklist)
+// <== Claude end
 			alg := g_GENPARAM.motherAlgorithm.value;
 			gBACKFOR_mode := (alg = mother_BACKFOR_mixed);
 			gBACKFOR_mode_pure := (alg = mother_BACKFOR);
@@ -3467,9 +3716,9 @@ end;
 				// as in the simulation we will only form unions between men born in year 'gFirstCohortAncestorsChildren'
 				// and brides that form a union with these grooms
 				// 'gFirstCohortGrooms' is the year of birth of older grooms who form a union with the youngest women of the older birth cohort
-				gFirstCohortGrooms := gFirstCohortBrides - kMaxDiffAgeUnion_women_olderMen;
+				gFirstCohortGrooms := gFirstCohortBrides - (kMaxAgeUnion_men - kMinAgeUnion_women);
 				// 'gLastCohortGrooms' corresponds to the grooms who are younger than the oldest brides of the last birth cohort
-				gLastCohortGrooms := gLastCohortBrides + kMaxDiffAgeUnion_men_olderWomen;
+				gLastCohortGrooms := gLastCohortBrides + (kMaxAgeUnion_women - kMinAgeUnion_men);
 				gFirstCohortWomen := gFirstCohortAncestorsChildren - kMaxAgeFert;
 				gLastCohortWomen := gFirstCohortAncestorsChildren - kMinAgeFert;
 			end else begin
@@ -3723,6 +3972,10 @@ end;
 				addUnionsInfo (indMother);
 			end;
 		end;
+		SetLength (gMen_Women, 0);
+		SetLength (gStateMothers, 0);
+		SetLength (gStateBrides, 0);
+		SetLength (gStateYearUnions, 0);
 		SetLength (gMen_Women, gLastCohortGrooms - gFirstCohortGrooms + 1, kMaxAgeUnion_men - kMinAgeUnion_men + 1, kMaxAgeUnion_women - kMinAgeUnion_women + 1);
 		{one row per ascendant generation, and a lower margin wide enough to hold the cohorts of
 		 the deepest ascendants instead of piling them all into the first cell}
@@ -3748,6 +4001,10 @@ end;
 		SetLength (gBrideSearchYears, kNbKinGenerations, length (gStateGrooms [0]));
 		SetLength (gStateYearUnions, (gLastYearUnions + kStateRangeLengthLimit) - (gFirstYearUnions - kStateRangeLengthLimit) + 1);
 		LookMemory;
+		memoryReport ('the pool of women and its indices built');
+		{structure by structure only from Lazarus, where it is worth its time}
+		if gRunFromIDE then
+			memoryReportPool;
 		
 if gRunFromIDE then begin
 	for age := kMinAgeFert to kMaxAgeFert do begin
@@ -3781,14 +4038,86 @@ end;
 		SetLength (womenPopNumbers, 0);
 		SetLength (bridesPopNumbers, 0);
 		reportIndexCoverage;
+		setCoveredGroomRows;
 		stopTime (tStart, '===== initMotherhood lasted: ');
         g_endInitMotherhood := true;
 	end; {initMotherhood}
+	{The size of the main structures of a run, estimated from their lengths and the sizes of
+	 their elements: the pool of women (the people, their unions and their lists of children), the
+	 four indices that find a mother or a bride in it, and the regimes. An estimate: the memory
+	 manager adds its own overhead to every block.}
+	procedure memoryReportPool;
+	var
+		nPersons, nUnions, nChildren: int64;
+		ind, i, j: longint;
+
+		procedure countPool (pool: TPersonMemoryManager);
+		var
+			k: longint;
+			woman: TPersonMemoryBlock;
+			pChild: pInfoChildType;
+		begin
+			if pool = nil then exit;
+			for k := 0 to pool.numPersons - 1 do begin
+				woman := pool.getPerson (k);
+				if woman = nil then continue;
+				Inc (nPersons);
+				if woman.unionStates <> nil then
+					nUnions := nUnions + length (woman.unionStates.Unions);
+				pChild := woman.pChildrenList;
+				while pChild <> nil do begin
+					Inc (nChildren);
+					pChild := pChild^.next;
+				end;
+			end;
+		end;
+
+		function mb (bytes: int64): string;
+		begin
+			result := FormatFloat ('0.0', bytes / 1048576, gFormatSettings) + ' MB';
+		end;
+
+		var
+			bytes: int64;
+	begin
+		nPersons := 0; nUnions := 0; nChildren := 0;
+		countPool (gBig_ArrayWomen);
+		if StablePopulation () and g_GENPARAM.NEW_INIT_MOTHERHOOD.value then
+			countPool (gBig_ArrayBrides);
+		memoWriteLn (['   pool of women: ', nPersons, ' women, ', nUnions, ' unions, ', nChildren,
+				' children, about ', mb (nPersons * (TPersonMemoryBlock.InstanceSize + TUnionsType.InstanceSize) +
+				nUnions * SizeOf (UnionAgeDurationsType) + nChildren * SizeOf (InfoChildType))]);
+		bytes := length (g_RangeBirthsNb) * SizeOf (longint);
+		for ind := 0 to high (g_RangeBirthsInfo) do
+			bytes := bytes + length (g_RangeBirthsInfo [ind]) * SizeOf (longint);
+		memoWriteLn (['   index of births (mothers by year of birth of the child): ', mb (bytes)]);
+		bytes := 0;
+		for ind := 0 to high (g_RangeBridesInfo) do
+			for i := 0 to high (g_RangeBridesInfo [ind]) do
+				bytes := bytes + length (g_RangeBridesInfo [ind, i]) * SizeOf (longint);
+		memoWriteLn (['   index of brides (by cohort and age at union): ', mb (bytes)]);
+		bytes := 0;
+		for ind := 0 to high (g_RangeBridesForGrooms_Info) do
+			for i := 0 to high (g_RangeBridesForGrooms_Info [ind]) do
+				bytes := bytes + length (g_RangeBridesForGrooms_Info [ind, i]) * SizeOf (longint);
+		memoWriteLn (['   index of brides by groom (cohort and age of the groom): ', mb (bytes)]);
+		bytes := 0;
+		for ind := 0 to high (g_RangeYearUnionsInfo) do
+			for i := 0 to high (g_RangeYearUnionsInfo [ind]) do
+				bytes := bytes + length (g_RangeYearUnionsInfo [ind, i]) * SizeOf (longint);
+		memoWriteLn (['   index of unions by year: ', mb (bytes)]);
+		j := DemRegimeCollection_nCohorts + 1;
+		memoWriteLn (['   regimes: ', j, ' cohorts, at least ', mb (int64 (j) * SizeOf (structDemographicRegimeSettings))]);
+	end;
+
 	procedure disposeMotherhood;
 	var
 		ind: longint;
 	begin
 		reportSearchOutcome;
+		if (gGroomsOutsideCoveredRows > 0) then
+			memoWriteLn (['Grooms born outside the cohorts with brides: ', gGroomsOutsideCoveredRows,
+					', each given a bride from one of the ', kNearestGroomRows, ' nearest of those cohorts']);
 		if ( (gBACKFOR_mode_pure or gCAMSIM_1993) and (gBACKFOR_women > 0) ) then begin
 			fileScreenWriteLn (gOutFileKin, ['BACKFOR Women: ', gBACKFOR_women, ', mean number of tries: ', gBACKFOR_nTries / gBACKFOR_women]);
 		end;
@@ -4210,6 +4539,10 @@ if the age at first union > age at death, then no union}
 		str_heir, str_inheritance, str_share, str_isHeir: string;
 		str_heirs_2, str_shareHeirs_2, str_kinHeirs_2, str_isHeir_2: string;
 		str_decedents_2, str_shareDecs_2, str_kinDecs_2: string;
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+		str_yearHeirs_2, str_yearDecs_2: string;	{the year each share is received}
+// <<< Claude 2026-11-27 end
+		writeHeirs, writeDecedents: boolean;	{ego's row, with the option on}
 		chkHeirs_2: integer = 1; // 1 is good, 0 is bad
 		chkInheritances_2: integer = 1; // 1 is good, 0 is bad
 		checkSumShareHeirs: double = 0; // should sum 1...
@@ -4217,8 +4550,8 @@ if the age at first union > age at death, then no union}
 		ind: longint;
 		monthBirth, yearBirthInt: longint;
 		idEgo: longint = 0;
-		idFather: longint = 0;
-		idMother: longint = 0;
+		idFather: longint = kNoKin;
+		idMother: longint = kNoKin;
 		idBaseKin: longint = 0;
 		sep: char=comma;
 	begin
@@ -4240,9 +4573,9 @@ if the age at first union > age at death, then no union}
 					if getPartner (pRelative, ind) <> nil then
 						idSpouses := idSpouses + intToStr(getPartner (pRelative, ind)^.indNumber) + ';'
 					else
-						idSpouses := idSpouses + '-1;';
-					str_AgeUnion := str_AgeUnion + str_float (getAgeUnion (pRelative, ind), 5) + ';';
-					str_AgeEndUnion := str_AgeEndUnion + str_float (getAgeEndUnion (pRelative, ind), 5) + ';';
+						idSpouses := idSpouses + IntToStr (kNotDefined) + ';';
+					str_AgeUnion := str_AgeUnion + str_age (getAgeUnion (pRelative, ind), 5) + ';';
+					str_AgeEndUnion := str_AgeEndUnion + str_age (getAgeEndUnion (pRelative, ind), 5) + ';';
 					str_causeEnd := str_causeEnd + str_endUnion [getCauseEndUnion (pRelative, ind)] + ';';
 				end;
 				delLastChar(idSpouses);
@@ -4250,9 +4583,9 @@ if the age at first union > age at death, then no union}
 				delLastChar(str_AgeEndUnion);
 				delLastChar(str_causeEnd);
 			end else begin
-				idSpouses := '0';
-				str_AgeUnion := '-1';
-				str_AgeEndUnion := '-1';
+				idSpouses := IntToStr (kNoKin);
+				str_AgeUnion := IntToStr (kNotDefined);
+				str_AgeEndUnion := IntToStr (kNotDefined);
 				str_causeEnd := '';
 			end;
 			if nHeirs > 0 then begin
@@ -4261,7 +4594,7 @@ if the age at first union > age at death, then no union}
 					str_heir := str_heir + intToStr(heirs[ind-1]^.indNumber) + ';';
 				delLastChar(str_heir);
 			end else
-				str_heir := '0';
+				str_heir := IntToStr (kNoKin);
 			if nInheritances > 0 then begin
 				str_inheritance := '';
 				str_share  := '';
@@ -4278,8 +4611,8 @@ if the age at first union > age at death, then no union}
 				delLastChar(str_share);
 				delLastChar(str_isHeir);
 			end else begin
-				str_inheritance := '0';
-				str_share  := '-1';
+				str_inheritance := IntToStr (kNoKin);
+				str_share  := IntToStr (kNotDefined);
 				str_isHeir := '0';
 			end;
 			if nHeirs_2 > 0 then begin
@@ -4287,6 +4620,9 @@ if the age at first union > age at death, then no union}
 				str_isHeir_2 := '';
 				str_shareHeirs_2 := '';
 				str_kinHeirs_2 := '';
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+				str_yearHeirs_2 := '';
+// <<< Claude 2026-11-27 end
 				for ind := 1 to nHeirs_2 do begin
 					str_heirs_2 := str_heirs_2 + intToStr(heirs_2[ind-1].heir^.indNumber) + ';';
                     if (heirs_2[ind-1].isHeir) then
@@ -4294,39 +4630,67 @@ if the age at first union > age at death, then no union}
                     else
  					   str_isHeir_2 := str_isHeir_2 + '0;';
 					str_shareHeirs_2 := str_shareHeirs_2 + str_float(heirs_2[ind-1].share) + ';';
-					checkSumShareHeirs := checkSumShareHeirs + heirs_2[ind-1].share;
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+//					checkSumShareHeirs := checkSumShareHeirs + heirs_2[ind-1].share;
+					{a Swedish deferred inheritance is received later, and is not part of the estate
+					 divided at the death}
+					if (heirs_2[ind-1].yearReceipt = yearDeath) then
+						checkSumShareHeirs := checkSumShareHeirs + heirs_2[ind-1].share;
+					str_yearHeirs_2 := str_yearHeirs_2 + str_float(heirs_2[ind-1].yearReceipt) + ';';
+// <<< Claude 2026-11-27 end
 					str_kinHeirs_2 := str_kinHeirs_2 + str_kinship [heirs_2[ind-1].kinType] + ';';
 				end;
 				delLastChar(str_heirs_2);
 				delLastChar(str_isHeir_2);
 				delLastChar(str_shareHeirs_2);
 				delLastChar(str_kinHeirs_2);
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+				delLastChar(str_yearHeirs_2);
+// <<< Claude 2026-11-27 end
 			end else begin
 				str_heirs_2 := '';
 				str_isHeir_2 := '0';
 				str_shareHeirs_2 := '';
 				str_kinHeirs_2 := '';
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+				str_yearHeirs_2 := '';
+// <<< Claude 2026-11-27 end
 			end;
 			if nInheritances_2 > 0 then begin
 				str_decedents_2 := '';
 				str_shareDecs_2 := '';
 				str_kinDecs_2 := '';
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+				str_yearDecs_2 := '';
+// <<< Claude 2026-11-27 end
 				for ind := 1 to nInheritances_2 do begin
 					str_decedents_2 := str_decedents_2 + intToStr(inheritances_2[ind-1].decedent^.indNumber) + ';';
 					str_shareDecs_2 := str_shareDecs_2 + str_float(inheritances_2[ind-1].share) + ';';
 					str_kinDecs_2 := str_kinDecs_2 + str_kinship [inheritances_2[ind-1].kinType] + ';';
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+					str_yearDecs_2 := str_yearDecs_2 + str_float(inheritances_2[ind-1].yearReceipt) + ';';
+// <<< Claude 2026-11-27 end
 				end;
 				delLastChar(str_decedents_2);
 				delLastChar(str_shareDecs_2);
 				delLastChar(str_kinDecs_2);
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+				delLastChar(str_yearDecs_2);
+// <<< Claude 2026-11-27 end
 			end else begin
 				str_decedents_2 := '';
 				str_shareDecs_2 := '';
 				str_kinDecs_2 := '';
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+				str_yearDecs_2 := '';
+// <<< Claude 2026-11-27 end
 			end;
 			
-			if father <> nil then idFather := father^.indNumber;
-			if mother <> nil then idMother := mother^.indNumber;
+			{Everyone has a father and a mother, so a parent that is nil existed but was not
+			 simulated, as for the parents of a grandparent or of ego's partner: kNotDefined, and no
+			 longer 0, which is kept for a kin that does not exist.}
+			if father <> nil then idFather := father^.indNumber else idFather := kNotDefined;
+			if mother <> nil then idMother := mother^.indNumber else idMother := kNotDefined;
 			idBaseKin := kinOf^.indNumber;
 			bWrite (gOutFileIndivKin, 	[indFamily, sep, indNumber, sep, idBaseKin, sep, str_kinship [typeOfKin], sep,
 										str_kinship [kinOf^.typeOfKin],
@@ -4350,12 +4714,35 @@ if the age at first union > age at death, then no union}
 			if fieldEnabled (fn_status) then bWrite (gOutFileIndivKin, [sep, status]);
 			if fieldEnabled (fn_cohortDemReg) then bWrite (gOutFileIndivKin, [sep, cohortDemReg]);
 			if fieldEnabled (fn_motherUnionNumber) then bWrite (gOutFileIndivKin, [sep, motherUnionNumber]);
-			if fieldEnabled (fn_heirs) then bWrite (gOutFileIndivKin, [sep, str_heirs_2]);
-			if fieldEnabled (fn_shareHeirs) then bWrite (gOutFileIndivKin, [sep, str_shareHeirs_2]);
-			if fieldEnabled (fn_kinHeirs) then bWrite (gOutFileIndivKin, [sep, str_kinHeirs_2]);
-			if fieldEnabled (fn_decedents) then bWrite (gOutFileIndivKin, [sep, str_decedents_2]);
-			if fieldEnabled (fn_shareInheritance) then bWrite (gOutFileIndivKin, [sep, str_shareDecs_2]);
-			if fieldEnabled (fn_kinDecedents) then bWrite (gOutFileIndivKin, [sep, str_kinDecs_2]);
+			{the heirs and the decedents of ego, on ego's row only: their number, their person numbers,
+			 their shares and their kin types, the three lists in the same order. The other rows, and ego's
+			 row when the option is off, leave the cells empty.}
+			writeHeirs := (typeOfKin = kt_ego) and g_GENPARAM.INHERITANCE.value and g_GENPARAM.FIND_HEIRS.value;
+			writeDecedents := (typeOfKin = kt_ego) and g_GENPARAM.INHERITANCE.value and g_GENPARAM.FIND_DECEDENTS.value;
+			if fieldEnabled (fn_heirs) then
+				if writeHeirs then bWrite (gOutFileIndivKin, [sep, nHeirs_2]) else bWrite (gOutFileIndivKin, [sep]);
+			if fieldEnabled (fn_idHeirs) then
+				if writeHeirs then bWrite (gOutFileIndivKin, [sep, str_heirs_2]) else bWrite (gOutFileIndivKin, [sep]);
+			if fieldEnabled (fn_shareHeirs) then
+				if writeHeirs then bWrite (gOutFileIndivKin, [sep, str_shareHeirs_2]) else bWrite (gOutFileIndivKin, [sep]);
+			if fieldEnabled (fn_kinHeirs) then
+				if writeHeirs then bWrite (gOutFileIndivKin, [sep, str_kinHeirs_2]) else bWrite (gOutFileIndivKin, [sep]);
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+			if fieldEnabled (fn_yearHeirs) then
+				if writeHeirs then bWrite (gOutFileIndivKin, [sep, str_yearHeirs_2]) else bWrite (gOutFileIndivKin, [sep]);
+// <<< Claude 2026-11-27 end
+			if fieldEnabled (fn_decedents) then
+				if writeDecedents then bWrite (gOutFileIndivKin, [sep, nInheritances_2]) else bWrite (gOutFileIndivKin, [sep]);
+			if fieldEnabled (fn_idDecedents) then
+				if writeDecedents then bWrite (gOutFileIndivKin, [sep, str_decedents_2]) else bWrite (gOutFileIndivKin, [sep]);
+			if fieldEnabled (fn_shareInheritance) then
+				if writeDecedents then bWrite (gOutFileIndivKin, [sep, str_shareDecs_2]) else bWrite (gOutFileIndivKin, [sep]);
+			if fieldEnabled (fn_kinDecedents) then
+				if writeDecedents then bWrite (gOutFileIndivKin, [sep, str_kinDecs_2]) else bWrite (gOutFileIndivKin, [sep]);
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+			if fieldEnabled (fn_yearDecedents) then
+				if writeDecedents then bWrite (gOutFileIndivKin, [sep, str_yearDecs_2]) else bWrite (gOutFileIndivKin, [sep]);
+// <<< Claude 2026-11-27 end
 			if g_GENPARAM.INHERITANCE.value and g_GENPARAM.DEBUG.value then begin
 				bWrite (gOutFileIndivKin, [sep, nHeirs]);
 				bWrite (gOutFileIndivKin, [sep, str_heir]);
@@ -4378,9 +4765,245 @@ if the age at first union > age at death, then no union}
  		if gRunFromIDE and (checkSumShareHeirs > 0) and ( abs (checkSumShareHeirs-1) > 0.01) then
 			checkSumShareHeirs := checkSumShareHeirs;
 	end;
+	{THE GEDCOM FILE (GEDCOM 5.5.1, lineage-linked form, UTF-8).
+	 A GEDCOM file is made of INDI records, one per person, and FAM records, one per couple,
+	 with the children of the couple. A person points to the family into which she or he was
+	 born (FAMC) and to the families she or he formed (FAMS); a family points back to the
+	 husband, the wife and the children. The two directions must agree, so the records cannot be
+	 written one relative at a time as the other formats are: writeKinGEDCOM only decides
+	 whether a relative is written (the kin types of OUTPUT_KINTYPES, as for the ego genealogy
+	 file), and writeTreeGEDCOM, called by writeKinship once the whole network of an ego has been
+	 seen, writes the records of that network.
+	 Each ego's network is a tree of its own: the same person is never shared between two
+	 networks, so the trees are disconnected in the file. The surname of every person of a
+	 network is "Tree n", n being the family number of the other formats, and the given name is
+	 the kin type and the KinFert identifier, so that a genealogy program shows who is who.
+	 A family is identified by one of its two spouses and the number of the union for that
+	 spouse: the woman when she is in the network, the man otherwise. A family is written when
+	 one of its spouses or one of its children is written, and a spouse or a child who is not
+	 written (kin type not selected, or not simulated) is left out of it.
+	 Dates are decimal years in KinFert; they are written as day, month and year. Unions are
+	 written as MARR events, whatever the type of union, and a separation as a DIV event.}
 	function writeKinGEDCOM (indFamily: longint; pEgo: pRelativeType; pRelative: pRelativeType): boolean;
 	begin
-		result := False;
+		result := pRelative^.typeOfKin in g_GENPARAM.OUTPUT_KINTYPES.value;
+	end;
+	function gedcomPrefix: string;
+	{with a key (several runs written to the same file) the identifiers of each run start with
+	 it, so that two runs never give the same identifier}
+	begin
+		if RP.wKey then
+			result := 'K' + IntToStr (RP.key)
+		else
+			result := '';
+	end;
+	function gedcomIndiId (pRel: pRelativeType): string;
+	begin
+		result := '@' + gedcomPrefix + 'I' + IntToStr (pRel^.indNumber) + '@';
+	end;
+	function gedcomFamId (owner: pRelativeType; indOwner: longint): string;
+	begin
+		result := '@' + gedcomPrefix + 'F' + IntToStr (owner^.indNumber) + 'U' + IntToStr (indOwner) + '@';
+	end;
+	function gedcomDate (decimalYear: double): string;
+	{a decimal year as a GEDCOM date, "12 MAR 1987"; empty outside the years a date can have}
+	const
+		months: array [1..12] of string = ('JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC');
+	var
+		yearInt, nDays, dayOfYear: longint;
+		y, m, d: word;
+	begin
+		result := '';
+		yearInt := floor (decimalYear);
+		if (yearInt < 1) or (yearInt > 9999) then exit;
+		if IsLeapYear (yearInt) then nDays := 366 else nDays := 365;
+		dayOfYear := trunc ((decimalYear - yearInt) * nDays);
+		if dayOfYear < 0 then dayOfYear := 0;
+		if dayOfYear > nDays - 1 then dayOfYear := nDays - 1;
+		DecodeDate (EncodeDate (yearInt, 1, 1) + dayOfYear, y, m, d);
+		result := IntToStr (d) + ' ' + months [m] + ' ' + IntToStr (y);
+	end;
+	procedure gedcomFamilyOfUnion (pRel: pRelativeType; indUnion: longint; out owner: pRelativeType; out indOwner: longint);
+	{the spouse that identifies the family of union indUnion of pRel, and the number of that
+	 union for this spouse: the woman when the link back from her is there, pRel otherwise}
+	var
+		pPartner: pRelativeType;
+		indPartner: longint;
+	begin
+		owner := pRel;
+		indOwner := indUnion;
+		if pRel^.gender = woman then exit;
+		pPartner := getPartner (pRel, indUnion);
+		if pPartner = nil then exit;
+		indPartner := getIndUnion (pPartner, pRel);
+		if (indPartner >= 1) and (indPartner <= pPartner^.nUnions) then begin
+			owner := pPartner;
+			indOwner := indPartner;
+		end;
+	end;
+	function gedcomFamilyOfBirth (pRel: pRelativeType; out owner: pRelativeType; out indOwner: longint): boolean;
+	{the family into which pRel was born, from the mother and her union number, or from the
+	 father when the mother is not known; false when neither parent is in the network}
+	begin
+		result := false;
+		owner := nil;
+		indOwner := 0;
+		if (pRel^.mother <> nil) and (pRel^.motherUnionNumber >= 1) and
+		   (pRel^.motherUnionNumber <= pRel^.mother^.nUnions) then begin
+			gedcomFamilyOfUnion (pRel^.mother, pRel^.motherUnionNumber, owner, indOwner);
+			result := true;
+		end else if (pRel^.father <> nil) and (pRel^.fatherUnionNumber >= 1) and
+		   (pRel^.fatherUnionNumber <= pRel^.father^.nUnions) then begin
+			gedcomFamilyOfUnion (pRel^.father, pRel^.fatherUnionNumber, owner, indOwner);
+			result := true;
+		end;
+	end;
+	procedure writeTreeGEDCOM (indFamily: longint; pEgo: pRelativeType);
+	{the INDI and FAM records of the network of pEgo, for the relatives whose inKinSet is true}
+	var
+		pRel, pSpouse, owner, ownerBirth, pTmp: pRelativeType;
+		indOwner, indOwnerBirth, ind, indFam, nFams, nChildren, i, j: longint;
+		famOwners: array of pRelativeType;
+		famIndex: array of longint;
+		children: array of pRelativeType;
+		kinLabel, dateStr: string;
+		ageEvent: double;
+		
+		procedure addFamily (o: pRelativeType; io: longint);
+		var
+			k: longint;
+		begin
+			for k := 0 to nFams - 1 do
+				if (famOwners[k] = o) and (famIndex[k] = io) then exit;
+			if nFams >= length (famOwners) then begin
+				SetLength (famOwners, 2 * nFams + 8);
+				SetLength (famIndex, 2 * nFams + 8);
+			end;
+			famOwners[nFams] := o;
+			famIndex[nFams] := io;
+			Inc (nFams);
+		end;
+		
+	begin
+		nFams := 0;
+		famOwners := nil;
+		famIndex := nil;
+		children := nil;
+		{1. the families: each union of a written relative, and the union of the parents of a
+		 written relative}
+		pRel := pEgo;
+		while pRel <> nil do begin
+			if pRel^.inKinSet then begin
+				for ind := 1 to pRel^.nUnions do begin
+					gedcomFamilyOfUnion (pRel, ind, owner, indOwner);
+					addFamily (owner, indOwner);
+				end;
+				if gedcomFamilyOfBirth (pRel, owner, indOwner) then
+					addFamily (owner, indOwner);
+			end;
+			pRel := pRel^.nextRelative;
+		end;
+		{2. one INDI record per written relative}
+		pRel := pEgo;
+		while pRel <> nil do begin
+			if pRel^.inKinSet then begin
+				if (pRel^.kinOf = nil) or (pRel^.kinOf = pEgo) or (pRel = pEgo) then
+					kinLabel := str_kinship [pRel^.typeOfKin]
+				else
+					kinLabel := str_kinship [pRel^.typeOfKin] + ' of ' + str_kinship [pRel^.kinOf^.typeOfKin];
+				bWriteLn (gOutFileIndivKin, ['0 ', gedcomIndiId (pRel), ' INDI']);
+				bWriteLn (gOutFileIndivKin, ['1 NAME ', kinLabel, ' ', pRel^.indNumber, ' /Tree ', indFamily, '/']);
+				bWriteLn (gOutFileIndivKin, ['1 SEX ', str_gender [pRel^.gender]]);
+				bWriteLn (gOutFileIndivKin, ['1 REFN ', pRel^.indNumber]);
+				bWriteLn (gOutFileIndivKin, ['2 TYPE KinFert identifier']);
+				dateStr := gedcomDate (pRel^.yearBirth);
+				if dateStr <> '' then begin
+					bWriteLn (gOutFileIndivKin, ['1 BIRT']);
+					bWriteLn (gOutFileIndivKin, ['2 DATE ', dateStr]);
+				end;
+				if pRel^.ageDeath >= 0 then begin
+					dateStr := gedcomDate (pRel^.yearBirth + pRel^.ageDeath);
+					bWriteLn (gOutFileIndivKin, ['1 DEAT']);
+					if dateStr <> '' then
+						bWriteLn (gOutFileIndivKin, ['2 DATE ', dateStr]);
+					bWriteLn (gOutFileIndivKin, ['2 AGE ', trunc (pRel^.ageDeath), 'y']);
+				end;
+				if gedcomFamilyOfBirth (pRel, owner, indOwner) then
+					bWriteLn (gOutFileIndivKin, ['1 FAMC ', gedcomFamId (owner, indOwner)]);
+				for ind := 1 to pRel^.nUnions do begin
+					gedcomFamilyOfUnion (pRel, ind, owner, indOwner);
+					bWriteLn (gOutFileIndivKin, ['1 FAMS ', gedcomFamId (owner, indOwner)]);
+				end;
+			end;
+			pRel := pRel^.nextRelative;
+		end;
+		{3. one FAM record per family}
+		for indFam := 0 to nFams - 1 do begin
+			owner := famOwners[indFam];
+			indOwner := famIndex[indFam];
+			bWriteLn (gOutFileIndivKin, ['0 ', gedcomFamId (owner, indOwner), ' FAM']);
+			{the two spouses, when written}
+			for i := 1 to 2 do begin
+				if i = 1 then
+					pSpouse := owner
+				else if (indOwner >= 1) and (indOwner <= owner^.nUnions) then
+					pSpouse := getPartner (owner, indOwner)
+				else
+					pSpouse := nil;
+				if (pSpouse <> nil) and pSpouse^.inKinSet then begin
+					if pSpouse^.gender = man then
+						bWriteLn (gOutFileIndivKin, ['1 HUSB ', gedcomIndiId (pSpouse)])
+					else
+						bWriteLn (gOutFileIndivKin, ['1 WIFE ', gedcomIndiId (pSpouse)]);
+				end;
+			end;
+			{the written children, by date of birth}
+			nChildren := 0;
+			pRel := pEgo;
+			while pRel <> nil do begin
+				if pRel^.inKinSet and gedcomFamilyOfBirth (pRel, ownerBirth, indOwnerBirth) and
+				   (ownerBirth = owner) and (indOwnerBirth = indOwner) then begin
+					if nChildren >= length (children) then
+						SetLength (children, 2 * nChildren + 8);
+					children[nChildren] := pRel;
+					Inc (nChildren);
+				end;
+				pRel := pRel^.nextRelative;
+			end;
+			for i := 1 to nChildren - 1 do begin
+				pTmp := children[i];
+				j := i - 1;
+				while (j >= 0) and (children[j]^.yearBirth > pTmp^.yearBirth) do begin
+					children[j + 1] := children[j];
+					Dec (j);
+				end;
+				children[j + 1] := pTmp;
+			end;
+			for i := 0 to nChildren - 1 do
+				bWriteLn (gOutFileIndivKin, ['1 CHIL ', gedcomIndiId (children[i])]);
+			{the union and its end by separation}
+			if (indOwner >= 1) and (indOwner <= owner^.nUnions) then begin
+				ageEvent := getAgeUnion (owner, indOwner);
+				if ageEvent >= 0 then begin
+					bWriteLn (gOutFileIndivKin, ['1 MARR']);
+					dateStr := gedcomDate (owner^.yearBirth + ageEvent);
+					if dateStr <> '' then
+						bWriteLn (gOutFileIndivKin, ['2 DATE ', dateStr]);
+				end;
+				if getCauseEndUnion (owner, indOwner) = end_by_separation then begin
+					ageEvent := getAgeEndUnion (owner, indOwner);
+					bWriteLn (gOutFileIndivKin, ['1 DIV']);
+					if ageEvent >= 0 then begin
+						dateStr := gedcomDate (owner^.yearBirth + ageEvent);
+						if dateStr <> '' then
+							bWriteLn (gOutFileIndivKin, ['2 DATE ', dateStr]);
+					end;
+				end;
+			end;
+		end;
+		SetLength (famOwners, 0);
+		SetLength (famIndex, 0);
+		SetLength (children, 0);
 	end;
 	
 	function writeKin (ageRefEgo, indFamily: longint;
@@ -4407,6 +5030,7 @@ if the age at first union > age at death, then no union}
 	var
 		inKinSet, kinByUnion, acceptNonBioKin: boolean;
 	begin
+		result := false;
 		inKinSet := (pRelative^.typeOfKin in relativesSet);
 		kinByUnion := byUnionOfKinInSet (pEgo, pRelative, relativesSet);
 		acceptNonBioKin := g_GENPARAM.NON_BIO_KIN.value;
@@ -4449,6 +5073,8 @@ if the age at first union > age at death, then no union}
 			end;
 			pRelative := pRelative^.nextRelative;
 		end;
+		if (fileFormat = out_GEDCOM) and (nbRelatives > 0) then
+			writeTreeGEDCOM (indFamily, pEgo);
 		result := nbRelatives;
 	end;
 	procedure addAllPartners (randomGenerator: TRandomNumberGenerator;
@@ -4552,6 +5178,146 @@ if the age at first union > age at death, then no union}
 		end;
 	end;
 					
+	{Four helpers of the alternative mother algorithms (BACKFOR, BACKFOR mixed,
+	 CAMSIM 1987, CAMSIM 1993)}
+
+	{Copies into pRefChild the live birth of order liveOrder of the list, as lookingForRefChild
+	 copies the child it finds, and returns its birth order. The three algorithms that simulate a
+	 mother of their own know which birth they accepted; looking again for a child born in the
+	 reference year could pick another one (twins, or two births in one calendar year), with
+	 another order and possibly another father.}
+	function copyRefChildOfOrder (pChildrenList: pInfoChildType; liveOrder: longint; pRefChild: pRelativeType): longint;
+	var
+		pChild: pInfoChildType;
+		n: longint;
+	begin
+		result := 0;
+		n := 0;
+		pChild := pChildrenList;
+		gotoToFirstLiveBornChild (pChild);
+		while (pChild <> nil) do begin
+			Inc (n);
+			if (n = liveOrder) then begin
+				copyInfoChildToRelative (pChild, pRefChild);
+				result := pRefChild^.birthOrder;
+				exit;
+			end;
+			gotoToNextLiveBornChild (pChild);
+		end;
+		if reportFailure (chk_kin_foundLookingForRefChild, []) then breakOnFailure;
+	end;
+
+	{The age of the mother, in whole years, at her live birth of order liveOrder, or -1 when she
+	 had fewer live births}
+	function ageAtLiveBirthOfOrder (pChildrenList: pInfoChildType; liveOrder: longint): longint;
+	var
+		pChild: pInfoChildType;
+		n: longint;
+	begin
+		result := -1;
+		n := 0;
+		pChild := pChildrenList;
+		gotoToFirstLiveBornChild (pChild);
+		while (pChild <> nil) do begin
+			Inc (n);
+			if (n = liveOrder) then begin
+				result := trunc (pChild^.ageMotherAtChildbirth);
+				exit;
+			end;
+			gotoToNextLiveBornChild (pChild);
+		end;
+	end;
+
+	{BACKFOR mixed: as lookingForRefChild, but among the children born in year cohortChild of the
+	 union whose age at union, in whole years, is ageUnionAsked. The index of the mixed algorithm
+	 has one entry per such birth, so drawing an entry and then one of these children gives each
+	 birth the same chance. Taking any child of that year could give a child of another union,
+	 which did not match the age at union drawn. Falls back on lookingForRefChild if none
+	 matches, which the index makes impossible.}
+	function lookingForRefChildOfUnionAge (randomGenerator: TRandomNumberGenerator;
+								cohortChild: longint;
+								womanObj: TPersonMemoryBlock;
+								ageUnionAsked: longint;
+								pRefChild: pRelativeType): longint;
+	var
+		pChild: pInfoChildType;
+		nMatching, indChosen, n: longint;
+		function matches (p: pInfoChildType): boolean;
+		begin
+			result := (trunc (p^.yearBirth) = cohortChild) and
+				(p^.motherUnionNumber >= 1) and (p^.motherUnionNumber <= womanObj.unionStates.nbUnions) and
+				(trunc (womanObj.unionStates.Unions [p^.motherUnionNumber - 1].ages[le_union, woman]) = ageUnionAsked);
+		end;
+	begin
+		nMatching := 0;
+		pChild := womanObj.pChildrenList;
+		gotoToFirstLiveBornChild (pChild);
+		while (pChild <> nil) do begin
+			if matches (pChild) then Inc (nMatching);
+			gotoToNextLiveBornChild (pChild);
+		end;
+		if (nMatching = 0) then begin
+			result := lookingForRefChild (randomGenerator, cohortChild, womanObj.pChildrenList, pRefChild);
+			exit;
+		end;
+		indChosen := 1;
+		if (nMatching > 1) then
+			indChosen := trunc (randomGenerator.alea (1, nMatching + 0.9999999999));
+		n := 0;
+		result := 0;
+		pChild := womanObj.pChildrenList;
+		gotoToFirstLiveBornChild (pChild);
+		while (pChild <> nil) do begin
+			if matches (pChild) then begin
+				Inc (n);
+				if (n = indChosen) then begin
+					copyInfoChildToRelative (pChild, pRefChild);
+					result := pRefChild^.birthOrder;
+					exit;
+				end;
+			end;
+			gotoToNextLiveBornChild (pChild);
+		end;
+	end;
+
+	{BACKFOR simulates the mother without her own mortality, as Le Bras (1982) does, where the
+	 survival of the mother is computed afterwards. Her age at death was then left undefined, and
+	 assignDestiny later treated her as a newborn with missing attributes: it could draw her sex
+	 again, drew her death from age 0, and removed her union when that death came before it, which
+	 is how BACKFOR runs stopped with noMother or with an index out of range. Her age at death is
+	 now drawn here, conditional on her being alive at the last event of the history kept: her
+	 last pregnancy, the start of her last union, the end of a union by separation, or the death
+	 of a husband. It is written in every union, where the copy to the relative reads it.}
+	procedure drawDeathOfMotherAfterHistory (randomGenerator: TRandomNumberGenerator;
+								unionStates: TUnionsType;
+								pChildrenList: pInfoChildType;
+								survival: TabSurvival);
+	var
+		lastAge, ageDeathWoman: double;
+		ind: longint;
+		pChild: pInfoChildType;
+	begin
+		if (unionStates.nbUnions <= 0) then exit;
+		if (unionStates.Unions [0].ages[le_death, woman] <> kNotDefined) then exit;
+		lastAge := 0;
+		for ind := 0 to unionStates.nbUnions - 1 do
+			with unionStates.Unions [ind] do begin
+				lastAge := max (lastAge, ages[le_union, woman]);
+				if (ages[le_endUnion, woman] > 0) then
+					lastAge := max (lastAge, ages[le_endUnion, woman]);
+				if (ages[le_death, man] > 0) and (ages[le_union, man] > 0) then
+					lastAge := max (lastAge, ages[le_union, woman] + ages[le_death, man] - ages[le_union, man]);
+			end;
+		pChild := pChildrenList;
+		while (pChild <> nil) do begin
+			lastAge := max (lastAge, pChild^.ageMotherAtChildbirth);
+			pChild := pChild^.next;
+		end;
+		ageDeathWoman := calc_ageDeath (randomGenerator, lastAge, survival, woman);
+		for ind := 0 to unionStates.nbUnions - 1 do
+			unionStates.Unions [ind].ages[le_death, woman] := ageDeathWoman;
+	end;
+
 	procedure ageFatherAtUnionChild (pRefChild: pRelativeType);
 	// statistics on age at death of father and age at union of his male children
 		function goodSon (pSon: pRelativeType): boolean;
@@ -4601,7 +5367,8 @@ If 'birthOrder' is more than 0, then the individual pRefChild is not added and s
 							birthOrder: longint;
 							pChildrenList: pInfoChildType;
 							pEgo, pRefChild, pMother, pFatherBioKinOfEgo: pRelativeType;
-							var pLastRelative: pRelativeType; var nbTotRelatives: longint);
+							var pLastRelative: pRelativeType; var nbTotRelatives: longint;
+							originalMotherYear: double = kNotDefined);	{the date of birth of the mother in the pool}
 	var
 first: longint = 0;
 last: longint = 0;
@@ -4609,6 +5376,12 @@ last: longint = 0;
 		pFather: pRelativeType = nil;
 		pLastChild: pRelativeType = nil;
 		pCh: pInfoChildType;
+		pDemRegOriginal, pDemRegNow: pStructDemographicRegimeSettings;
+	const
+		{a death before this age is kept, since it shortened the next birth interval of the
+		 mother (the effect of an infant death runs up to 44 months, and the fertility part dates
+		 exactly the deaths before 4 years)}
+		kAgeDeathKeptForInterval = 4;
 	begin
 {$IFDEF VerboseProfiler} timeProfile_start_proc('calcSiblings'); {$ENDIF}
         pCh := pChildrenList;
@@ -4636,7 +5409,27 @@ last := pRefChild^.ageAtBirthOfEgo;
 				calcDateBirth(pLastChild^.yearBirth, pMother^.yearBirth, 0, pLastChild^.ageMotherAtChildbirth);
 				pLastChild^.cohort := trunc (pLastChild^.yearBirth);
 				pLastChild^.ageAtBirthOfEgo := calcAgeAtBirthOfEgo(pEgo, pLastChild);
-				destiny(randomGenerator, kinTypeChild, pLastChild);
+				pLastChild^.gender := pCh^.sex;
+				pLastChild^.ageDeath := pCh^.ageDeath;
+				{A family taken from the pool of another year is
+				 moved so that the reference child is born when it should be, and the siblings move with it.
+				 Their deaths had been drawn under the mortality of the year they were born in the pool. When
+				 that year and the year they are moved to have different regimes, a sibling alive at 4 has
+				 his or her age at death drawn again from the life table of the new year, given survival to
+				 4. In a stable population every year has the same regime and nothing is drawn.}
+				if (originalMotherYear >= 0) and (pCh^.ageDeath >= kAgeDeathKeptForInterval) then begin
+					pDemRegOriginal := getCohort_p (trunc (originalMotherYear + pCh^.ageMotherAtChildbirth));
+					pDemRegNow := getCohort_p (pLastChild^.cohort);
+					if (pDemRegOriginal <> pDemRegNow) and (pDemRegNow <> nil) then begin
+						if (pCh^.sex = woman) then
+							pLastChild^.ageDeath := calc_ageDeath (randomGenerator, kAgeDeathKeptForInterval,
+									pDemRegNow^.mortalityInfo.survival_women, woman)
+						else
+							pLastChild^.ageDeath := calc_ageDeath (randomGenerator, kAgeDeathKeptForInterval,
+									pDemRegNow^.mortalityInfo.survival_men, man);
+					end;
+				end;
+				destiny(randomGenerator, kinTypeChild, pLastChild, false);
 if first = 0 then
 	first := pLastChild^.ageAtBirthOfEgo;
 last := pLastChild^.ageAtBirthOfEgo;
@@ -4679,7 +5472,7 @@ last := pLastChild^.ageAtBirthOfEgo;
 	
 	function selectOneMother (randomGenerator: TRandomNumberGenerator;
                                 cohortChild: longint;
-                                var womanObj: TPersonMemoryBlock;
+                                out womanObj: TPersonMemoryBlock;	{always set before the function returns}
 								{type of kin of the person whose mother is being looked for, so that the
 								 diagnostic count of lookups can be kept by ascendant generation}
                                 typeOfKinChild: KinTypes = kt_ego
@@ -4707,12 +5500,12 @@ last := pLastChild^.ageAtBirthOfEgo;
 				if cohortChildInd < (length(g_RangeBirthsNb) / 2) then begin
 					// upward
 					offsetCohort := 1;
-					while ((g_RangeBirthsNb [cohortChildInd + offsetCohort] = 0) and (offsetCohort <= maxCohorts)) do
+					while ((offsetCohort <= maxCohorts) and (g_RangeBirthsNb [cohortChildInd + offsetCohort] = 0)) do
 						Inc (offsetCohort);
 				end else begin
 					// downward
 					offsetCohort := -1;
-					while ((g_RangeBirthsNb [cohortChildInd + offsetCohort] = 0) and (offsetCohort >= -maxCohorts)) do
+					while ((offsetCohort >= -maxCohorts) and (g_RangeBirthsNb [cohortChildInd + offsetCohort] = 0)) do
 						Dec (offsetCohort);
 				end;
 				if (g_RangeBirthsNb [cohortChildInd + offsetCohort] = 0) then begin
@@ -4789,8 +5582,13 @@ last := pLastChild^.ageAtBirthOfEgo;
 		offsetCohort := selectOneMother (randomGenerator, cohortChild, womanObj{%H-}, pRefChild^.typeOfKin);
 		// we select a child from that mother born in year cohortChild in order to obtain the age at childbearing
 		cohortChildInd := lookInChildrenRange (cohortChild, pRefChild^.typeOfKin);
+		{selectOneMother may take the mother from a neighbouring year when the year asked
+		 has no birth, and says so through offsetCohort. The child was then looked for in the
+		 year asked, where that mother has none, and the age at childbearing came back undefined
+		 at every redraw. The child is now looked for in the year the mother was taken from, as
+		 LookingForMother does through updateInfoMother.}
 		birthOrder := lookingForRefChild (	randomGenerator,
-        									cohortChildInd + gFirstCohortAncestorsChildren,
+        									cohortChildInd + offsetCohort + gFirstCohortAncestorsChildren,
 											womanObj.pChildrenList, pRefChild);
 		// age at childbearing !
 		result := trunc ( pRefChild^.ageMotherAtChildbirth );
@@ -4816,7 +5614,8 @@ last := pLastChild^.ageAtBirthOfEgo;
                             kMinAgeUnion_women,
 							ageChildbearing,
 							getCohort_p(cohortMother)^.pCurrUnionInfo^.prop_cel_women,
-							kNoSinglehood
+							kNoSinglehood,
+							false	{the union comes before the year of the birth}
 						)
 			);
 	end;
@@ -4862,13 +5661,17 @@ last := pLastChild^.ageAtBirthOfEgo;
 		until (sum >= dummy) or (indChild >= kMaxNbChildrenCalc);
 		result := indChild;
 	end;
+	{the birth order of the birth drawn is returned as well (orderDrawn), so that
+	 CAMSIM 1993 keeps the parity, the order and the age at childbearing of one birth of the pool}
 	function CAMSIM_MotherAgeChildbearing (randomGenerator: TRandomNumberGenerator;
                                 			pRefChild: pRelativeType;
-                                            numChildrenSelected: longint): longint;
+                                            numChildrenSelected: longint;
+											out orderDrawn: longint): longint;
 	var
 		indMother, womanInd, birthOrder, cohortChild, cohortChildInd: longint;
 	begin
 		result := 0;
+		orderDrawn := 0;
 		cohortChild := trunc (pRefChild^.yearBirth);
 		cohortChildInd := lookInChildrenRange (cohortChild, pRefChild^.typeOfKin);
 		{The parity asked for has to be one the index can answer. Cell 0 of the parity axis is
@@ -4901,8 +5704,10 @@ last := pLastChild^.ageAtBirthOfEgo;
 		if (birthOrder = 0) or (result < kMinAgeFert) or (result > kMaxAgeFert) then begin
 			reportFailure (chk_kin_backforAgeChildbearing, [cohortChild, birthOrder, result]);
 			result := 0;
-		end;
+		end else
+			orderDrawn := birthOrder;
 	end;
+	
 	function infoRefChildToMotherAndSibling (
                                 randomGenerator: TRandomNumberGenerator;
 								yearBirthRefChildInd: double;
@@ -4911,7 +5716,8 @@ last := pLastChild^.ageAtBirthOfEgo;
 								pChild: pInfoChildType;
 								pRefChild: pRelativeType;
 								var pMother: pRelativeType;
-								out birthOrder: longint
+								out birthOrder: longint;
+								liveOrderAccepted: longint
 							): TPersonMemoryBlock;
 	var
 		womanObj: TPersonMemoryBlock;
@@ -4925,8 +5731,9 @@ last := pLastChild^.ageAtBirthOfEgo;
 									nbChildren,
 									unionStates,
 									pChild,
-                                    nil,
-									0);
+									0,
+									false); {false, so that a mother simulated here is not added to the parity table of her
+		 									cohort, which describes the women of the pool}
 		
 		// update date of birth of mother based on refChild's info
 		calcDateBirth (womanObj.yearBirth, yearBirthRefChildInd, pRefChild^.ageMotherAtChildbirth, 0);
@@ -4939,7 +5746,11 @@ last := pLastChild^.ageAtBirthOfEgo;
 			gotoToNextLiveBornChild(pCh);
 		end;
 		// we copy the information from that mother and update the birth order of the reference child
-		birthOrder := updateInfoMother (randomGenerator, womanObj, pRefChild, 0, pMother);
+		pMother^.cohortDemReg := getCohort_p (womanObj.cohort)^.yearOfBirth.value;
+		copyWomanPartnershipInfoToWomanAsRelative (womanObj.unionStates, pMother);
+		birthOrder := copyRefChildOfOrder (womanObj.pChildrenList, liveOrderAccepted, pRefChild);
+		calcDateBirth(pMother^.yearBirth, pRefChild^.yearBirth, pRefChild^.ageMotherAtChildbirth, 0);
+		pMother^.cohort := trunc (pMother^.yearBirth);
 		result := womanObj;
 	end;
 	
@@ -4964,6 +5775,7 @@ last := pLastChild^.ageAtBirthOfEgo;
 		nTries: longint = 0;
 		motherFound: boolean = false;
 		nPasses: longint = 0;
+		liveOrderAccepted: longint;
 	begin
 		result := -1; {No child found}
 		yearBirthRefChildInd := lookInChildrenRange (trunc (pRefChild^.yearBirth), pRefChild^.typeOfKin) + gFirstCohortAncestorsChildren;
@@ -4981,32 +5793,39 @@ last := pLastChild^.ageAtBirthOfEgo;
 		 described. Changing it would change what the algorithm is, so it is left as it stands,
 		 deliberately, and this comment is the record of the decision.}
 		cohortWoman := trunc (yearBirthRefChildInd);
-		ageUnionWoman := BACKFOR_MotherAgeUnion (randomGenerator, cohortWoman, kMaxAgeUnion_women);
+		{Smith (1987): the routine that simulates the complete life history of a female is
+		 "re-run as many times as necessary" until she has at least one child. The age at union was
+		 drawn once, before the loop, and only the fertility was simulated again, which kept the
+		 unconditional distribution of the age at union among the mothers found, too many late
+		 ages. It is now drawn at every trial, inside the loop. The life history also includes her
+		 death, as in CAMSIM, where a death age is drawn for every person: kDeathOfMotherPossible
+		 instead of kNoDeathOfMother. With no death of her own, assignDestiny later drew one from
+		 age 0, which could remove her union and her sex, and the run stopped with noMother.}
 		while (not motherFound) do begin
 		repeat
 			FreeAndNil (unionStates);
 			Inc (nTries);
+			ageUnionWoman := BACKFOR_MotherAgeUnion (randomGenerator, cohortWoman, kMaxAgeUnion_women);
 			unionStates := TUnionsType.Create(0, woman);
+{$push}{$warn 5057 off}	{ageChildren is filled by calcCompleteFertilityWoman, which empties it for a new reproductive life}
 			nbChildren := calcCompleteFertilityWoman (
 							randomGenerator,
 							getCohort_p (cohortWoman),
-							kNoDeathOfMother,
+							kDeathOfMotherPossible,
 							kDeathOfFatherPossible,
 							ageUnionWoman,
 							1,
 							unionStates,
-							ageChildren,
+							ageChildren{%H-},
 							pChild,
 							unionStates.fecundLife,
 							nil,
 							gNilBlock
 						);
-		{kMaxTries, declared above with the same value, replaces the two literals 10000 that
-		 were written out here}
+{$pop}
 		until (nbChildren > 0) or (nTries > kMaxTries);
 		Inc (nPasses);
 		if (nTries > kMaxTries) then begin
-			ageUnionWoman := BACKFOR_MotherAgeUnion (randomGenerator, cohortWoman, kMaxAgeUnion_women);
 			nTries := 0;
 			{The outer loop had no cap: it drew another age at union and started again without
 			 limit, so a cohort in which no woman ever bears a child gave a run that never
@@ -5024,6 +5843,7 @@ last := pLastChild^.ageAtBirthOfEgo;
 		end;
 		// looking for the refChild in the list of children to update her/his info
 		birthOrderSelected := trunc (randomGenerator.alea (1, nbChildren + 0.9999999999999));
+		liveOrderAccepted := birthOrderSelected;
 		pCh := pChild;
 		gotoToFirstLiveBornChild(pCh);
 		while pCh <> nil do begin
@@ -5035,7 +5855,11 @@ last := pLastChild^.ageAtBirthOfEgo;
 				end;
 			gotoToNextLiveBornChild(pCh);
 		end;
-		cohortWoman := trunc (yearBirthRefChildInd - pRefChild^.ageMotherAtChildbirth);
+		{The regime label of the mother (cohortDemReg) is taken from the cohort passed
+		 here. It was the cohort of her reconstructed year of birth, whereas her history was
+		 simulated with the regime of cohortWoman, her child's cohort (see the note above); with
+		 rates that vary by cohort the label named a regime that did not produce the history. It
+		 now names the one that did. Her year of birth is still set from the birth accepted.}
 		womanObj := infoRefChildToMotherAndSibling (
 								randomGenerator,
                                 yearBirthRefChildInd,
@@ -5044,12 +5868,52 @@ last := pLastChild^.ageAtBirthOfEgo;
 								pChild,
 								pRefChild,
 								pMother,
-								birthOrder
+								birthOrder,
+								liveOrderAccepted
 							);
 		disposeChild (pChild);
 		FreeAndNil (unionStates);
 		result := birthOrder;
 	end;
+	{CAMSIM 1993 rewritten after Laslett (1988, annex), Smith and Oeppen
+	 (1993) and the KINFERT paper description (paragraphs 3.34 and 3.35).
+
+	 The target is drawn once: a parity P of the mother, a birth order k for the reference child
+	 and the age a of the mother at that birth. P comes from CAMSIM_NumberChildren, which draws
+	 from the births of the pool in the reference year by the completed parity of their mother,
+	 so that each birth, and not each mother, has the same chance (the weighting the 1987 version
+	 lacked). k and a then come together from one birth of the pool by a mother of parity P, in
+	 CAMSIM_MotherAgeChildbearing: this is Laslett's table of births by age of mother, birth order
+	 and completed family size, read from the pool instead of from a separate run of 500 women,
+	 and already cross-sectional, since the pool is built from cohorts in proportion to the
+	 births of the stable population (or to the actual births).
+
+	 Women are then simulated, each with her own age at first union and her own death, until one
+	 has exactly P live births (P is top-coded at kMaxNbChildrenCalc, as in the index) and her
+	 birth of order k at age a. That birth is the reference child.
+
+	 Smith and Oeppen describe the same target reached by rejection, without drawing P first:
+	 a woman with at least one child is accepted with a probability proportionate to her number
+	 of births, then one of her births is drawn with equal probability and accepted with a
+	 probability that gives the age distribution of the stable population. Both give the
+	 distribution of births by order and by age of mother of the stable population; the
+	 tabulated form is kept because it is the one the DEMOCARE text describes.
+
+	 What changed (the old function is in comment below):
+	 - the woman must have the parity drawn. Any parity was accepted.
+	 - the birth order is drawn once, with the parity and the age, from one birth of the
+	   pool. It was drawn again at every trial, uniformly among the births of each candidate,
+	   whatever her parity, so the order did not belong to the parity drawn.
+	 - the age at first union is drawn at every trial, as a whole life history is simulated at
+	   every trial in CAMSIM. With anyAgeAtUnion (CAMSIM_1993_ANY_AGE_UNION), an age at union
+	   above a makes the trial fail like any other, and is counted as a trial. It sent the search
+	   back to a new pass, counted against kMaxPassesBACKFOR, which stopped the run (noMother)
+	   whenever a was young.
+	 - the mother's death is simulated with her history (kDeathOfMotherPossible). It was left
+	   undefined, and assignDestiny drew one from age 0 afterwards (see drawDeathOfMotherAfterHistory).
+	 - when kMaxTries trials fail, a moves by one year, P and k held (the device of the note to
+	   Table A1 of the annex); when the moves are spent, a new target (P, k, a) is drawn.
+	 - the birth accepted is kept through the reconstruction (copyRefChildOfOrder).}
 	function LookingForMother_CAMSIM_1993 (
                                 randomGenerator: TRandomNumberGenerator;
 								pRefChild: pRelativeType;
@@ -5057,163 +5921,139 @@ last := pLastChild^.ageAtBirthOfEgo;
 								var womanObj: TPersonMemoryBlock;
 								anyAgeAtUnion: boolean = true { random drawing of an unbounded age at unionfor the woman (TRUE) or bounded by selected age at childbearing or ego (FALSE)}
 								): longint;
-	{CAMSIM 1993:
-		First random drawing of a number of children
-		Second random drawing of an age at childbearing A for women with this number of children
-		Third look for a mother with that number of children (BACKFOR)
-		Fourth select a birth order, which gives us a child and the corresponding age at childbearing B
-		If A <> B then go back to Third
-	}
 	var
-		numChildrenSelected, birthOrderSelected: longint;
-		ageChildbearing, ageUnionWoman, cohortWoman, nbChildren, n: longint;
+		parityTarget, orderTarget, ageTarget: longint;
+		ageUnionWoman, cohortWoman, nbChildren: longint;
 		unionStates: TUnionsType = nil;
 		ageChildren: TabCompFertAge;
 		pChild: pInfoChildType = nil;
 		pCh: pInfoChildType;
 		nTries: longint = 0;
 		motherFound: boolean = FALSE;
-		selectedChild: longint;
+		accepted: boolean;
 		yearBirthRefChildInd: double;
 		birthOrder: longint;
-		fertFunctionRan, endClause: boolean;
-		nDraws, nPasses, nRetreats, step: longint;
+		nPasses, nRetreats, step: longint;
+
+		{draws a target (P, k, a) that the tables can answer, or stops the run}
+		procedure drawTarget;
+		var
+			nDraws: longint;
+		begin
+			nDraws := 0;
+			repeat
+				Inc (nDraws);
+//   CAMSIM 1993 redraws the birth order (and
+//   parity) at every trial
+//   the birth order and the age at childbearing are drawn
+//   together, once, from one birth of the pool; the order is no longer drawn for each candidate.
+				parityTarget := CAMSIM_NumberChildren (randomGenerator, pRefChild);
+				ageTarget := CAMSIM_MotherAgeChildbearing (randomGenerator, pRefChild, parityTarget, orderTarget);
+			until ((ageTarget >= kMinAgeChildbearingCAMSIM) and (ageTarget <= kMaxAgeChildbearingCAMSIM)
+					and (orderTarget >= 1))
+				or (nDraws >= kMaxDrawsBACKFOR);
+			if (ageTarget < kMinAgeChildbearingCAMSIM) or (ageTarget > kMaxAgeChildbearingCAMSIM) or (orderTarget < 1) then begin
+				if reportFailure (chk_kin_backforAgeChildbearing,
+						[trunc (pRefChild^.yearBirth), parityTarget, ageTarget]) then breakOnFailure;
+				myHalt (['CAMSIM 1993: no usable target (parity, birth order, age at childbearing) for a reference child born in ',
+						trunc (pRefChild^.yearBirth), ' after ', nDraws, ' draws']);
+			end;
+		end;
+
 	begin
 		result := -1; {No child found}
-		nTries := 0;
-		numChildrenSelected := CAMSIM_NumberChildren (randomGenerator, pRefChild);
-		ageChildbearing := CAMSIM_MotherAgeChildbearing (randomGenerator, pRefChild, numChildrenSelected);
 		yearBirthRefChildInd := lookInChildrenRange (trunc (pRefChild^.yearBirth), pRefChild^.typeOfKin) + gFirstCohortAncestorsChildren;
 		yearBirthRefChildInd := yearBirthRefChildInd +
 					pRefChild^.yearBirth - trunc (pRefChild^.yearBirth);
+		drawTarget;
 		nPasses := 0;
 		nRetreats := 0;
 		step := 0;
 		while not motherFound do begin
-		Inc (nPasses);
-		fertFunctionRan := false;
-		endClause := false;
-		{The reshuffle drew once and did not look at what came back, so an age at childbearing
-		 that was still outside the accepted range, zero among them, went on to index
-		 ageChildren, whose first axis is the fertile ages. It now draws until the pair holds
-		 together or the draws are spent, and a pair that never holds stops the run with the
-		 reason rather than reading outside the table. The parity and the age at childbearing
-		 are always drawn together, because the age is drawn from the mothers of that parity.}
-		nDraws := 0;
-		while ((ageChildbearing < kMinAgeChildbearingCAMSIM) or (ageChildbearing > kMaxAgeChildbearingCAMSIM))
-				and (nDraws < kMaxDrawsBACKFOR) do begin
-			Inc (nDraws);
-			numChildrenSelected := CAMSIM_NumberChildren (randomGenerator, pRefChild);
-			ageChildbearing := CAMSIM_MotherAgeChildbearing (randomGenerator, pRefChild, numChildrenSelected);
-		end;
-		if (ageChildbearing < kMinAgeChildbearingCAMSIM) or (ageChildbearing > kMaxAgeChildbearingCAMSIM) then begin
-			if reportFailure (chk_kin_backforAgeChildbearing,
-					[trunc (pRefChild^.yearBirth), numChildrenSelected, ageChildbearing]) then breakOnFailure;
-			myHalt (['CAMSIM 1993: no usable age at childbearing for a reference child born in ',
-					trunc (pRefChild^.yearBirth), ' after ', nDraws, ' draws']);
-		end;
-		{cohortWoman was computed once, before the loop, and never again, although the age at
-		 childbearing it follows from changes inside the loop. The mother was then simulated
-		 with the rates of a cohort that did not match the age being sought. It is recomputed
-		 here, on every pass.}
-		cohortWoman := trunc (yearBirthRefChildInd - ageChildbearing - 0.5);
-		if (anyAgeAtUnion) then
-			ageUnionWoman := BACKFOR_MotherAgeUnion (randomGenerator, cohortWoman, kMaxAgeUnion_women)
-		else
-			ageUnionWoman := BACKFOR_MotherAgeUnion (randomGenerator, cohortWoman, ageChildbearing);
-		// Sanity check: if the age at union of the woman is higher than the age at childbearing of ego, we try another woman...
-		{this returns to the top of the loop, where nPasses is counted and the cap below
-		 applies, so a pair of values that can never agree no longer spins without end}
-		if ageUnionWoman > ageChildbearing then begin
-			if (nPasses >= kMaxPassesBACKFOR) then begin
-				if reportFailure (chk_kin_backforNoMother,
-						[trunc (pRefChild^.yearBirth), ageChildbearing, ageUnionWoman]) then breakOnFailure;
-				myHalt (['CAMSIM 1993: no age at union below the age at childbearing ',
-						ageChildbearing, ' in ', nPasses, ' passes']);
-			end;
-			continue;
-		end;
+			Inc (nPasses);
+			{the cohort of the woman follows from the age at childbearing sought}
+			cohortWoman := trunc (yearBirthRefChildInd - ageTarget - 0.5);
+			nTries := 0;
+			accepted := false;
 			repeat
 				FreeAndNil (unionStates);
 				Inc (nTries);
-				fertFunctionRan := true;
-				endClause := false;
+				if (anyAgeAtUnion) then
+					ageUnionWoman := BACKFOR_MotherAgeUnion (randomGenerator, cohortWoman, kMaxAgeUnion_women)
+				else
+					ageUnionWoman := BACKFOR_MotherAgeUnion (randomGenerator, cohortWoman, ageTarget);
+				{a first union after the age sought: she cannot be the mother; a failed trial}
+				if (ageUnionWoman > ageTarget) then
+					continue;
 				unionStates := TUnionsType.Create(0, woman);
+{$push}{$warn 5057 off}	{ageChildren is filled by calcCompleteFertilityWoman, which empties it for a new reproductive life}
 				nbChildren := calcCompleteFertilityWoman (
 								randomGenerator,
 								getCohort_p (cohortWoman),
-								kNoDeathOfMother,
+								kDeathOfMotherPossible,
 								kDeathOfFatherPossible,
 								ageUnionWoman,
 								1,
 								unionStates,
-								ageChildren,
+								ageChildren{%H-},
 								pChild,
 								unionStates.fecundLife,
 								nil,
 								gNilBlock
 							);
-				if (nbChildren = 0) or (nbChildren > kMaxNbChildrenCalc) then begin
-				fertFunctionRan := false;
-				continue;
-				end;
-				birthOrderSelected := trunc (randomGenerator.alea (1, nbChildren + 0.9999999999999));
-				//writeDebug ([IntToStr (ageChildbearing) + ' ' + IntToStr (birthOrderSelected)]);
-				endClause := ( ageChildren [ageChildbearing, birthOrderSelected] > 0 );
-			until (fertFunctionRan and endClause) or (nTries > kMaxTries);
+{$pop}
+//   CAMSIM 1993 does not require the parity it drew
+//   the woman is accepted only with the parity drawn (top-coded at
+//   kMaxNbChildrenCalc) and her birth of the order drawn at the age drawn.
+				accepted := (min (nbChildren, kMaxNbChildrenCalc) = parityTarget)
+						and (orderTarget <= nbChildren)
+						and (ageAtLiveBirthOfOrder (pChild, orderTarget) = ageTarget);
+			until accepted or (nTries >= kMaxTries);
 			InterlockedExchangeAdd (gBACKFOR_nTries, nTries);
-			if nTries > kMaxTries then begin
-				if reportFailure (chk_kin_womenFoundInBackfor, [gBACKFOR_women + 1, ageChildbearing, ageUnionWoman]) then breakOnFailure;
-				{The move of one year is the device described in the note to Table 2 of the
-				 paper: when no couple with a birth at the age selected is obtained after
-				 kMaxTries unsuccessful tries, that age is increased or decreased by one year
-				 until an adequate couple is found. It is kept here for that reason, and the
-				 counts of tries reported in that table depend on it. What is added is a bound
-				 on both sides, since the move had none and the age at childbearing could walk
-				 out of the fertile ages and out of the ageChildren table with it, and a redraw
-				 of the pair once the moves are spent, since a parity and an age at childbearing
-				 belong together in this algorithm: the age is drawn from the mothers of that
-				 parity. Setting the age to zero sends the pass above back to its bounded
-				 redraw, which draws both again.}
+			if accepted then
+				motherFound := true
+			else begin
+				if reportFailure (chk_kin_womenFoundInBackfor, [gBACKFOR_women + 1, ageTarget, ageUnionWoman]) then breakOnFailure;
+				{one year move of the age at childbearing, P and k held, bounded on both sides;
+				 a new target once the moves are spent}
 				Inc (nRetreats);
 				if (nRetreats <= kMaxRetreatsBACKFOR) then begin
 					if (step = 0) then begin
-						if (ageChildbearing > 30) then step := -1 else step := 1;
+						if (ageTarget > 30) then step := -1 else step := 1;
 					end;
-					if (ageChildbearing + step < kMinAgeChildbearingCAMSIM)
-						or (ageChildbearing + step > kMaxAgeChildbearingCAMSIM) then
+					if (ageTarget + step < kMinAgeChildbearingCAMSIM)
+						or (ageTarget + step > kMaxAgeChildbearingCAMSIM) then
 						step := -step;
-					if (ageChildbearing + step >= kMinAgeChildbearingCAMSIM)
-						and (ageChildbearing + step <= kMaxAgeChildbearingCAMSIM) then
-						ageChildbearing := ageChildbearing + step;
+					if (ageTarget + step >= kMinAgeChildbearingCAMSIM)
+						and (ageTarget + step <= kMaxAgeChildbearingCAMSIM) then
+						ageTarget := ageTarget + step;
 				end else begin
-					ageChildbearing := 0;
+					reportFailure (chk_kin_backforAgeDrawnAgain,
+							[trunc (pRefChild^.yearBirth), parityTarget, nPasses]);
+					drawTarget;
 					nRetreats := 0;
 					step := 0;
-					reportFailure (chk_kin_backforAgeDrawnAgain,
-							[trunc (pRefChild^.yearBirth), numChildrenSelected, nPasses]);
 				end;
 				if (nPasses >= kMaxPassesBACKFOR) then begin
 					if reportFailure (chk_kin_backforNoMother,
-							[trunc (pRefChild^.yearBirth), numChildrenSelected, nPasses]) then breakOnFailure;
+							[trunc (pRefChild^.yearBirth), parityTarget, nPasses]) then breakOnFailure;
 					myHalt (['CAMSIM 1993: no mother found for a reference child born in ',
 							trunc (pRefChild^.yearBirth), ' after ', nPasses, ' passes']);
 				end;
-			end else
-				motherFound := true;
-			nTries := 0;
+			end;
 		end;
 		InterlockedIncrement (gBACKFOR_women);
 		// update age at childbearing of mother for refChild
 		pCh := pChild;
 		gotoToFirstLiveBornChild(pCh);
+		birthOrder := 0;
 		while pCh <> nil do begin
-			Dec (birthOrderSelected);
-				if (birthOrderSelected = 0) then begin
-					pRefChild^.ageMotherAtChildbirth := pCh^.ageMotherAtChildbirth;
-					pRefChild^.ageFatherAtChildbirth := pCh^.ageFatherAtChildbirth;
-					break;
-				end;
+			Inc (birthOrder);
+			if (birthOrder = orderTarget) then begin
+				pRefChild^.ageMotherAtChildbirth := pCh^.ageMotherAtChildbirth;
+				pRefChild^.ageFatherAtChildbirth := pCh^.ageFatherAtChildbirth;
+				break;
+			end;
 			gotoToNextLiveBornChild(pCh);
 		end;
 		
@@ -5225,7 +6065,8 @@ last := pLastChild^.ageAtBirthOfEgo;
 								pChild,
 								pRefChild,
 								pMother,
-								birthOrder
+								birthOrder,
+								orderTarget
 							);
 		disposeChild (pChild);
 		FreeAndNil (unionStates);
@@ -5256,6 +6097,7 @@ last := pLastChild^.ageAtBirthOfEgo;
 		yearBirthRefChildInd: double;
 		birthOrder: longint;
 		nDraws, nRetreats, nPasses, step, ageChildbearingDrawnAgain: longint;
+		liveOrder, liveOrderAccepted: longint;
 	begin
 		result := -1; {No child found}
 		yearBirthRefChildInd := lookInChildrenRange (trunc (pRefChild^.yearBirth), pRefChild^.typeOfKin) + gFirstCohortAncestorsChildren;
@@ -5296,6 +6138,7 @@ last := pLastChild^.ageAtBirthOfEgo;
 				FreeAndNil (unionStates);
 				Inc (nTries);
 				unionStates := TUnionsType.Create (0, woman);
+{$push}{$warn 5057 off}	{ageChildren is filled by calcCompleteFertilityWoman, which empties it for a new reproductive life}
 				nbChildren := calcCompleteFertilityWoman (
 								randomGenerator,
 								getCohort_p (cohortWoman),
@@ -5304,12 +6147,13 @@ last := pLastChild^.ageAtBirthOfEgo;
 								ageUnionWoman,
 								1,
 								unionStates,
-								ageChildren,
+								ageChildren{%H-},
 								pChild,
 								unionStates.fecundLife,
 								nil,
 								gNilBlock
 							);
+{$pop}
 			until (ageChildren [ageChildbearing, 0] > 0) or (nTries > kMaxTries);
 			InterlockedExchangeAdd (gBACKFOR_nTries, nTries);
 			if nTries > kMaxTries then begin
@@ -5372,20 +6216,31 @@ Inc (gAgeChildbearingBACKFOR_post [ageChildbearing]);
 					[gBACKFOR_women, ageChildbearing, ageUnionWoman]) then breakOnFailure;
 			myHalt (['BACKFOR: the mother kept has no birth at age ', ageChildbearing]);
 		end;
+		{The live order of the birth chosen is kept (liveOrderAccepted) and given to
+		 infoRefChildToMotherAndSibling, which used to look again for a child born in the
+		 reference year and could take another one. The mother's death is drawn here,
+		 conditional on her history (drawDeathOfMotherAfterHistory): Le Bras simulates her
+		 fertility without her mortality, which is kept, and her age at death was left undefined.}
 		selectedChild := trunc ( randomGenerator.alea (0, ageChildren [ageChildbearing, 0] - 0.00000000001) );
+		liveOrderAccepted := 0;
+		liveOrder := 0;
 		pCh := pChild;
 		gotoToFirstLiveBornChild(pCh);
 		while pCh <> nil do begin
+			Inc (liveOrder);
 			if (trunc (pCh^.ageMotherAtChildbirth) = ageChildbearing) then begin
 				if (selectedChild = 0) then begin
 					pRefChild^.ageMotherAtChildbirth := pCh^.ageMotherAtChildbirth;
 					pRefChild^.ageFatherAtChildbirth := pCh^.ageFatherAtChildbirth;
+					liveOrderAccepted := liveOrder;
 					break;
 				end;
 				Dec (selectedChild);
 			end;
 			gotoToNextLiveBornChild(pCh);
 		end;
+		drawDeathOfMotherAfterHistory (randomGenerator, unionStates, pChild,
+				getCohort_p (cohortWoman)^.mortalityInfo.survival_women);
 		
 		womanObj := infoRefChildToMotherAndSibling (
 								randomGenerator,
@@ -5395,7 +6250,8 @@ Inc (gAgeChildbearingBACKFOR_post [ageChildbearing]);
 								pChild,
 								pRefChild,
 								pMother,
-								birthOrder
+								birthOrder,
+								liveOrderAccepted
 							);
 		disposeChild (pChild);
 		FreeAndNil (unionStates);
@@ -5532,8 +6388,18 @@ Inc (gAgeChildbearingBACKFOR_post [ageChildbearing]);
 		 and it repeated the same search of the same children list with the same arguments, so
 		 it walked that list twice for every reference child.}
 		// we copy the information from that mother and determine the birth order of the reference child
-		result := updateInfoMother (randomGenerator, womanObj, pRefChild, 0, pMother);
+		{The index has one entry per birth, filed under the age at union of the union
+		 that produced it. updateInfoMother then took any child of that year, possibly of another
+		 union, whose age at union is not the one matched. What updateInfoMother does is done here,
+		 with the child taken among the births of that year in a union of that age.}
+		pMother^.cohortDemReg := getCohort_p (womanObj.cohort)^.yearOfBirth.value;
+		copyWomanPartnershipInfoToWomanAsRelative (womanObj.unionStates, pMother);
+		result := lookingForRefChildOfUnionAge (randomGenerator, cohortChildInd + gFirstCohortAncestorsChildren,
+				womanObj, ageUnionWomanInd + kMinAgeUnion_women, pRefChild);
+		calcDateBirth(pMother^.yearBirth, pRefChild^.yearBirth, pRefChild^.ageMotherAtChildbirth, 0);
+		pMother^.cohort := trunc (pMother^.yearBirth);
 	end; {LookingForMotherBACKFOR}
+	
 	function tailOfRelativeList (pRelative: pRelativeType): pRelativeType;
 	// last relative of the linked list
 	begin
@@ -5548,7 +6414,6 @@ Inc (gAgeChildbearingBACKFOR_post [ageChildbearing]);
 	function calcStateWoman (randomGenerator: TRandomNumberGenerator;
                             kinType, kinTypeChild: KinTypes;
 							pEgo: pRelativeType;
-							arrayChildren: arrayOfInfoChild;
 							var pLastRelative: pRelativeType; var nbTotRelatives: longint): boolean;
 		var
 			pWoman, pPartnerMan: pRelativeType;
@@ -5582,6 +6447,7 @@ Inc (gAgeChildbearingBACKFOR_post [ageChildbearing]);
 					unionStates.Unions [0].ages[le_death, man] := kNotDefined;
 					
 					{we reconstruct the woman's reproductive life, including her various unions}
+{$push}{$warn 5057 off}	{ageChildren is filled by calcCompleteFertilityWoman, which empties it for a new reproductive life}
 					nbChildren := calcCompleteFertilityWoman(
 													randomGenerator,
 													pDemReg,
@@ -5590,13 +6456,17 @@ Inc (gAgeChildbearingBACKFOR_post [ageChildbearing]);
 													getAgeUnion (pWoman, 1),
 													1,
 													unionStates,
-													ageChildren,
+													ageChildren{%H-},
 													pChildrenList,
 													unionStates.fecundLife,
 													nil,
 													arrayPartners, // not implemented at the moment
 													true, // idem
-                                                    arrayChildren);
+													kNewReproductiveLife,
+													false,
+													pWoman^.yearBirth);
+{$pop}
+
 					if (pWoman^.typeOfKin = kt_ego) and (pWoman^.ageDeath >= 50) then
 					begin
 						{reached from every worker thread: a plain Inc loses increments}
@@ -5859,13 +6729,23 @@ end;
 		yearUnionInd := lookInYearsUnionRange (yearUnion);
 		ageUnion := trunc (manUnionInfo.ages[le_union, man]);
 		ageUnionInd := ageUnion - kMinAgeUnion_men;
+		{an age outside the axis of the index is looked up at the nearest age, with a signal}
+		checkFalse (chk_kin_groomIndexAgeClamped, (ageUnionInd < 0) or (ageUnionInd > high (g_RangeYearUnionsNb [yearUnionInd])),
+				['selectBrideByGroomAgeAtUnion: man born ', pMan^.cohort, ' aged ', ageUnion]);
+		ageUnionInd := min (high (g_RangeYearUnionsNb [yearUnionInd]), max (0, ageUnionInd));
 		nUnions := g_RangeYearUnionsNb[yearUnionInd, ageUnionInd];
 		grow := ( yearUnionInd < (length (g_RangeYearUnionsNb) / 2) ) and ( ageUnion < 40 );
 		yearUnionTemp := yearUnionInd;
 		if nUnions = 0 then
 			{reached from every worker thread: a plain Inc loses increments}
 			InterlockedIncrement (g_RangeYearUnionsNotFound [yearUnionInd, ageUnionInd]);
-		while (nUnions = 0) and (yearUnionTemp > 0) and (yearUnionTemp < length (g_RangeYearUnionsNb)) do begin
+		{Each step is tested before it is taken. The two loops tested the year they stood on
+		 and then moved, so the upward sweep could step one year past the end of the array. A year
+		 found by the second sweep was not kept, so the draw below read the empty cell it started
+		 from; and when both sweeps failed, the draw went ahead on a count of zero. Both now end as
+		 in selectBrideByGroomCohortAndAgeAtUnion.}
+		while (nUnions = 0) and ((grow and (yearUnionTemp < high (g_RangeYearUnionsNb))) or
+				((not grow) and (yearUnionTemp > 0))) do begin
 			if grow then
 				Inc (yearUnionTemp)
 			else
@@ -5875,18 +6755,22 @@ end;
 		if nUnions = 0 then begin
 			grow := not grow;
 			yearUnionTemp := yearUnionInd;
-			while (nUnions = 0) and (yearUnionTemp > 0) and (yearUnionTemp < length (g_RangeYearUnionsNb)) do begin
+			while (nUnions = 0) and ((grow and (yearUnionTemp < high (g_RangeYearUnionsNb))) or
+					((not grow) and (yearUnionTemp > 0))) do begin
 				if grow then
 					Inc (yearUnionTemp)
 				else
 					Dec (yearUnionTemp);
 				nUnions := g_RangeYearUnionsNb[yearUnionTemp, ageUnionInd];
 			end;
-			if checkFalse (chk_kin_unionFoundForGroomAge, nUnions = 0,
-					[]) then breakOnFailure;
-		end else begin
-			yearUnionInd := yearUnionTemp;
 		end;
+		if nUnions = 0 then begin
+			if reportFailure (chk_kin_unionFoundForGroomAge,
+					['year of union ', yearUnion, ', man aged ', ageUnion, ': no union at any year for that age']) then
+				breakOnFailure;
+			myHalt (['Bad, bad: no union in g_RangeYearUnionsInfo for a man aged ', ageUnion, ' at union']);
+		end;
+		yearUnionInd := yearUnionTemp;
 		{as in selectBrideByGroomCohortAndAgeAtUnion, but this algorithm moves the YEAR of union
 		 rather than the age at union when the cell is empty. The distance is again in years and
 		 is recorded against the man's own birth cohort, so that the three bride algorithms can
@@ -5934,9 +6818,26 @@ end;
 			cohortGroom := pMan^.cohort;
 		end;
 		cohortGroomInd := lookInGroomsRange (cohortGroom, pMan^.typeOfKin);
+		{a groom born outside the covered rows takes his bride from one of the kNearestGroomRows
+		 nearest covered rows. Her date of birth is computed below from his and from the two ages at
+		 union, so only the regime of her fertility history comes from the other cohort. The
+		 distance in years is recorded by countSearch and reported at the end of the run.}
+		if (cohortGroomInd > gLastCoveredGroomRow) and (gLastCoveredGroomRow >= gFirstCoveredGroomRow) then begin
+			InterlockedIncrement (gGroomsOutsideCoveredRows);
+			cohortGroomInd := max (gFirstCoveredGroomRow,
+					gLastCoveredGroomRow - trunc (randomGenerator.alea (0, kNearestGroomRows - 0.00000000001)));
+		end else if (cohortGroomInd < gFirstCoveredGroomRow) and (gLastCoveredGroomRow >= gFirstCoveredGroomRow) then begin
+			InterlockedIncrement (gGroomsOutsideCoveredRows);
+			cohortGroomInd := min (gLastCoveredGroomRow,
+					gFirstCoveredGroomRow + trunc (randomGenerator.alea (0, kNearestGroomRows - 0.00000000001)));
+		end;
 		ageUnion := trunc (manUnionInfo.ages[le_union, man]);
 		// We check whether there are brides with corresponding age at union for the men
 		ageUnionInd := ageUnion - kMinAgeUnion_men;
+		{an age outside the axis of the index is looked up at the nearest age, with a signal}
+		checkFalse (chk_kin_groomIndexAgeClamped, (ageUnionInd < 0) or (ageUnionInd > high (g_RangeBridesForGrooms_Nb [cohortGroomInd])),
+				['selectBrideByGroomCohortAndAgeAtUnion: man born ', pMan^.cohort, ' aged ', ageUnion]);
+		ageUnionInd := min (high (g_RangeBridesForGrooms_Nb [cohortGroomInd]), max (0, ageUnionInd));
 		nBrides := g_RangeBridesForGrooms_Nb[cohortGroomInd, ageUnionInd];
 		{The search for a bride at a neighbouring age at union, bounded at both ends.
 		 Found by ChatGPT's independent review of 13 September, and it is the same defect as the
@@ -6019,7 +6920,6 @@ end;
 	function calcStateMan (	randomGenerator: TRandomNumberGenerator;
                             kinType, kinTypeChild: KinTypes;
 							pEgo: pRelativeType;
-							arrayChildren: arrayOfInfoChild;
 							var pLastRelative: pRelativeType;
 							var nbTotRelatives: longint): boolean;
 		var
@@ -6061,6 +6961,9 @@ end;
 					if 	(unionStatesMan.Unions [indUnionMan - 1].ages[le_union, man] < kMaxAgeSingle_men) and
 							(unionStatesMan.Unions [indUnionMan - 1].ages[le_death, man] >= unionStatesMan.Unions [indUnionMan - 1].ages[le_union, man]) then
 					begin
+						{The third algorithm, selectBrideByGroomCohortAndAgeAtUnion, is the one in
+						 use, on purpose; the other two are kept to compare against it, which is why
+						 their branches read as live code and their checks are reported as never run.}
 						caseSelect := 2;
 						case caseSelect of
 							 0: selectBrideByHerAgeAtUnion (randomGenerator, pMan, unionStatesMan.Unions [indUnionMan - 1], pLastRelative, ageUnionWomanSelected, womanInd, nbTotRelatives);
@@ -6090,13 +6993,12 @@ end;
 											getWomanFromBigArray (womanInd, gThisIsNotAnArrayOfBrides).nbChildren,
 											getWomanFromBigArray (womanInd, gThisIsNotAnArrayOfBrides).unionStates,
 											getWomanFromBigArray (womanInd, gThisIsNotAnArrayOfBrides).pChildrenList,
-                                            arrayChildren,
 											ageUnionWomanSelected
 										);
 						// we substitute the information for the man in the woman's partnership history and put the correct values for union and death
 						aNewBrideInfo.unionStates.Unions [indUnionWoman - 1].ages[le_union, man] := unionStatesMan.Unions [indUnionMan - 1].ages[le_union, man];
 						aNewBrideInfo.unionStates.Unions [indUnionWoman - 1].ages[le_death, man] := unionStatesMan.Unions [indUnionMan - 1].ages[le_death, man];
-						// now we reconstruct the lifecycle AFTER age ageUnionWomenSelected (by setting the last parameter of the procedure call to FALSE)
+						// now we reconstruct the lifecycle AFTER age ageUnionWomenSelected (by setting the the second-last parameter of the procedure call to FALSE)
 						calcAgeChildrenTable (aNewBrideInfo.pChildrenList, ageChildren);
 						nbChildren := calcCompleteFertilityWoman(
 											randomGenerator,
@@ -6110,8 +7012,9 @@ end;
 											nil,
 											gNilBlock,
 											false,
-                                            arrayChildren,
-											not kNewReproductiveLife
+											not kNewReproductiveLife,
+											false, // set to false to reconstruct only starting with ageUnionWomanSelected
+											aNewBrideInfo.yearBirth
 										);
 						//The age at union of the man may have been modified by calcCompleteFertilityWomen function, so we update it here
 						setAgeUnion (pMan, indUnionMan,
@@ -6121,7 +7024,8 @@ end;
 						//age at end of union copied from woman to man
                         unionStatesMan.Unions [indUnionMan - 1].ages[le_endUnion, man] := aNewBrideInfo.unionStates.Unions [indUnionWoman - 1].ages[le_endUnion, man];
                         unionStatesMan.Unions [indUnionMan - 1].ages[le_endUnion, woman] :=  aNewBrideInfo.unionStates.Unions [indUnionWoman - 1].ages[le_endUnion, woman];
-						aNewBrideInfo.nbChildren := aNewBrideInfo.nbChildren + nbChildren;
+						// update the number of children
+						aNewBrideInfo.nbChildren := nbChildren;
 if gRunFromIDE then begin
 	aNewBrideInfo.CheckOwnUnionStates;
 	aNewBrideInfo.CheckOwnChildrenList;
@@ -6149,7 +7053,8 @@ end;
 						{and now the children of this couple}
 						{as we introduce them all into ego's kinship, we set the birth order to 0.
 						The biological father will be this man, but only for the children of his partnership with this woman}
-						calcSiblings(randomGenerator, kinTypeChild, 0, aNewBrideInfo.pChildrenList, pEgo, nil, pPartnerWoman, pMan, pLastRelative, nbTotRelatives);
+						calcSiblings(randomGenerator, kinTypeChild, 0, aNewBrideInfo.pChildrenList, pEgo, nil, pPartnerWoman, pMan, pLastRelative, nbTotRelatives,
+								aNewBrideInfo.yearBirth);
 						aNewBrideInfo.destroy;
 					end; {unionStatesMan.Unions [indUnionMan - 1] ...}
 				
@@ -6246,7 +7151,8 @@ but all the kin are nevertheless stored in the main kinship linked list, with th
 		end;
 		
 	{offspring of the woman}
-		calcSiblings(randomGenerator, kinTypeChild, birthOrder, womanObj.pChildrenList, pBaseKin, pRefChild, pMother, pFather, pLastRelative, nbTotRelatives);
+		calcSiblings(randomGenerator, kinTypeChild, birthOrder, womanObj.pChildrenList, pBaseKin, pRefChild, pMother, pFather, pLastRelative, nbTotRelatives,
+				womanObj.yearBirth);
 		
 		if destroyWomanObjOnExit then
 			FreeAndNil (womanObj);
@@ -6583,13 +7489,12 @@ but all the kin are nevertheless stored in the main kinship linked list, with th
 		setKinshipToSimulate (g_GENPARAM.OUTPUT_KINTYPES.value);
 		g_InfoParents := (kt_mother in gKinToSimulate) and (kt_father in gKinToSimulate);
 	end;
-	procedure setKinshipToSimulate (kinToSimulate: KinSetType; writeIt: boolean = false);
+	{The kin that have to be simulated for each kin type chosen: the line of ascendants and
+	 collateral kin that leads from ego to it. setKinshipToSimulate and kinWithImplied read it.}
+	function kinBranchUpTable: KinBranchType;
 	var
 		aKin: KinTypes;
-		arrayKinBranchUp: KinBranchType;	// kin that should be simulated if selected 'kin' is included
-		arrayKinBranchDown: KinBranchType;	// descendance of selected 'kin' (to help construct gKinWithNoDescendance)
-		arrayIncludedKin: KinBranchType;	// kin that are automatically simulated when selected 'kin' is included
-		
+		arrayKinBranchUp: KinBranchType;
 	begin
 		for aKin := low(kinTypes) to high(kinTypes) do
 			arrayKinBranchUp [aKin] := [];
@@ -6618,7 +7523,33 @@ but all the kin are nevertheless stored in the main kinship linked list, with th
 		arrayKinBranchUp [kt_second_cousin] := [kt_great_cousin_removed] + arrayKinBranchUp [kt_great_cousin_removed];
 		arrayKinBranchUp [kt_second_cousin_removed] := [kt_second_cousin] + arrayKinBranchUp [kt_second_cousin];
 		arrayKinBranchUp [kt_second_cousin_twice_removed] := [kt_second_cousin_removed] + arrayKinBranchUp [kt_second_cousin_removed];
+		result := arrayKinBranchUp;
+	end;
+
+	{The kin types a run simulates for a chosen kin set: the chosen ones, ego, and those their
+	 line implies. The same set as gKinToSimulate, without non-biological kin, computed without
+	 touching it, so that the Outputs window can ask before a run.}
+	function kinWithImplied (kinSelected: KinSetType): KinSetType;
+	var
+		aKin: KinTypes;
+		branchUp: KinBranchType;
+	begin
+		branchUp := kinBranchUpTable;
+		result := [kt_ego];
+		for aKin := low(KinTypes) to high(KinTypes) do
+			if aKin in kinSelected then
+				result := result + [aKin] + branchUp [aKin];
+	end;
+	procedure setKinshipToSimulate (kinToSimulate: KinSetType; writeIt: boolean = false);
+	var
+		aKin: KinTypes;
+		arrayKinBranchUp: KinBranchType;	// kin that should be simulated if selected 'kin' is included
+		arrayKinBranchDown: KinBranchType;	// descendance of selected 'kin' (to help construct gKinWithNoDescendance)
+		arrayIncludedKin: KinBranchType;	// kin that are automatically simulated when selected 'kin' is included
 		
+	begin
+		arrayKinBranchUp := kinBranchUpTable;
+
 		for aKin := low(kinTypes) to high(kinTypes) do
 			arrayKinBranchDown [aKin] := [];
 		
@@ -6740,22 +7671,21 @@ but all the kin are nevertheless stored in the main kinship linked list, with th
 		randomGenerator: TRandomNumberGenerator;
 		pOfWhom: pRelativeType;
         var pLastRelative: pRelativeType;
-		arrayChildren: arrayOfInfoChild;
 		var nbTotRelatives, nbTotRelatives_init, posInFamily: longint;
 		relativeSet: KinSetType;
 		allKin: boolean
 	);
 	begin
 		if allKin or (kt_grandChild in relativeSet) or (kt_greatGrandChild in relativeSet) then begin
-			while calcStateMan(randomGenerator, kt_child, kt_grandChild, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+			while calcStateMan(randomGenerator, kt_child, kt_grandChild, pOfWhom, pLastRelative, nbTotRelatives) do
 				  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
-			while calcStateWoman(randomGenerator, kt_child, kt_grandChild, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+			while calcStateWoman(randomGenerator, kt_child, kt_grandChild, pOfWhom, pLastRelative, nbTotRelatives) do
 				  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
 			{partners of grandchildren and great-grandchildren => DESCENDANCE 3}
 			if allKin or (kt_greatGrandChild in relativeSet) then begin
-				while calcStateMan(randomGenerator, kt_grandChild, kt_greatGrandChild, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+				while calcStateMan(randomGenerator, kt_grandChild, kt_greatGrandChild, pOfWhom, pLastRelative, nbTotRelatives) do
 					  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
-				while calcStateWoman(randomGenerator, kt_grandChild, kt_greatGrandChild, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+				while calcStateWoman(randomGenerator, kt_grandChild, kt_greatGrandChild, pOfWhom, pLastRelative, nbTotRelatives) do
 					  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
 			end;
 		end;
@@ -6765,7 +7695,6 @@ but all the kin are nevertheless stored in the main kinship linked list, with th
 			randomGenerator: TRandomNumberGenerator;
 			pOfWhom: pRelativeType;
             var pLastRelative: pRelativeType;
-			arrayChildren: arrayOfInfoChild;
 			var nbTotRelatives, nbTotRelatives_init, posInFamily: longint;
 			relativeSet: KinSetType;
 			allKin: boolean
@@ -6780,22 +7709,22 @@ but all the kin are nevertheless stored in the main kinship linked list, with th
 		
 			{partners of siblings and niece/nephews => LATERAL and DESCENDANCE 1}
 			if allKin or (kt_nieceNephew in relativeSet) then begin
-				while calcStateMan(randomGenerator, kt_sibling, kt_nieceNephew, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+				while calcStateMan(randomGenerator, kt_sibling, kt_nieceNephew, pOfWhom, pLastRelative, nbTotRelatives) do
 					  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
-				while calcStateWoman(randomGenerator, kt_sibling, kt_nieceNephew, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+				while calcStateWoman(randomGenerator, kt_sibling, kt_nieceNephew, pOfWhom, pLastRelative, nbTotRelatives) do
 					  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
 				{grand niece/nephews => DESCENDANCE 2}
 				if allKin or (kt_grandNieceNephew in relativeSet) then begin
-					while calcStateMan(randomGenerator, kt_nieceNephew, kt_grandNieceNephew, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+					while calcStateMan(randomGenerator, kt_nieceNephew, kt_grandNieceNephew, pOfWhom, pLastRelative, nbTotRelatives) do
 						  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
-					while calcStateWoman(randomGenerator, kt_nieceNephew, kt_grandNieceNephew, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+					while calcStateWoman(randomGenerator, kt_nieceNephew, kt_grandNieceNephew, pOfWhom, pLastRelative, nbTotRelatives) do
 						  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
 				end;
 					{great grand niece/nephews => DESCENDANCE 3}
 					if allKin or (kt_greatGrandNieceNephew in relativeSet) then begin
-						while calcStateMan(randomGenerator, kt_grandNieceNephew, kt_greatGrandNieceNephew, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+						while calcStateMan(randomGenerator, kt_grandNieceNephew, kt_greatGrandNieceNephew, pOfWhom, pLastRelative, nbTotRelatives) do
 							  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
-						while calcStateWoman(randomGenerator, kt_grandNieceNephew, kt_greatGrandNieceNephew, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+						while calcStateWoman(randomGenerator, kt_grandNieceNephew, kt_greatGrandNieceNephew, pOfWhom, pLastRelative, nbTotRelatives) do
 							  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
 					end;
 			end; {partners of siblings and niece/nephews}
@@ -6815,28 +7744,28 @@ but all the kin are nevertheless stored in the main kinship linked list, with th
 				
 				{partners of biological aunt/uncle and first cousins => LATERAL AND DESCENDANCE 2}
 				if allKin or (kt_cousin in relativeSet) then begin
-					while calcStateMan(randomGenerator, kt_auntUncle, kt_cousin, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+					while calcStateMan(randomGenerator, kt_auntUncle, kt_cousin, pOfWhom, pLastRelative, nbTotRelatives) do
 						  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
-					while calcStateWoman(randomGenerator, kt_auntUncle, kt_cousin, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+					while calcStateWoman(randomGenerator, kt_auntUncle, kt_cousin, pOfWhom, pLastRelative, nbTotRelatives) do
 						  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
 					{partners of cousins and cousins once removed => DESCENDANCE 3}
 					if allKin or (kt_cousin_removed in relativeSet) then begin
-						while calcStateMan(randomGenerator, kt_cousin, kt_cousin_removed, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+						while calcStateMan(randomGenerator, kt_cousin, kt_cousin_removed, pOfWhom, pLastRelative, nbTotRelatives) do
 							  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
-						while calcStateWoman(randomGenerator, kt_cousin, kt_cousin_removed, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+						while calcStateWoman(randomGenerator, kt_cousin, kt_cousin_removed, pOfWhom, pLastRelative, nbTotRelatives) do
 							  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
 						{partners of cousins once removed and cousins twice removed => DESCENDANCE 4}
 						if allKin or (kt_cousin_twice_removed in relativeSet) then begin
-							while calcStateMan(randomGenerator, kt_cousin_removed, kt_cousin_twice_removed, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+							while calcStateMan(randomGenerator, kt_cousin_removed, kt_cousin_twice_removed, pOfWhom, pLastRelative, nbTotRelatives) do
 								  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
-							while calcStateWoman(randomGenerator, kt_cousin_removed, kt_cousin_twice_removed, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+							while calcStateWoman(randomGenerator, kt_cousin_removed, kt_cousin_twice_removed, pOfWhom, pLastRelative, nbTotRelatives) do
 								  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
 						end;
 							{partners of cousins twice removed and cousins thrice removed => DESCENDANCE 5}
 							if allKin or (kt_cousin_thrice_removed in relativeSet) then begin
-								while calcStateMan(randomGenerator, kt_cousin_twice_removed, kt_cousin_thrice_removed, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+								while calcStateMan(randomGenerator, kt_cousin_twice_removed, kt_cousin_thrice_removed, pOfWhom, pLastRelative, nbTotRelatives) do
 									  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
-								while calcStateWoman(randomGenerator, kt_cousin_twice_removed, kt_cousin_thrice_removed, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+								while calcStateWoman(randomGenerator, kt_cousin_twice_removed, kt_cousin_thrice_removed, pOfWhom, pLastRelative, nbTotRelatives) do
 									  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
 							end;
 					end;
@@ -6871,27 +7800,27 @@ but all the kin are nevertheless stored in the main kinship linked list, with th
 					
 					{partners of biological great aunts/uncles and (great) first cousins once removed => LATERAL AND DESCENDANCE 2}
 					if allKin or (kt_great_cousin_removed in relativeSet) then begin
-						while calcStateMan(randomGenerator, kt_grandAuntUncle, kt_great_cousin_removed, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+						while calcStateMan(randomGenerator, kt_grandAuntUncle, kt_great_cousin_removed, pOfWhom, pLastRelative, nbTotRelatives) do
 							  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
-						while calcStateWoman(randomGenerator, kt_grandAuntUncle, kt_great_cousin_removed, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+						while calcStateWoman(randomGenerator, kt_grandAuntUncle, kt_great_cousin_removed, pOfWhom, pLastRelative, nbTotRelatives) do
 							  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
 						{partners of (great) first cousins once removed and second cousins => DESCENDANCE 3}
 						if allKin or (kt_second_cousin in relativeSet) then begin
-							while calcStateMan(randomGenerator, kt_great_cousin_removed, kt_second_cousin, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+							while calcStateMan(randomGenerator, kt_great_cousin_removed, kt_second_cousin, pOfWhom, pLastRelative, nbTotRelatives) do
 								  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
-							while calcStateWoman(randomGenerator, kt_great_cousin_removed, kt_second_cousin, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+							while calcStateWoman(randomGenerator, kt_great_cousin_removed, kt_second_cousin, pOfWhom, pLastRelative, nbTotRelatives) do
 								  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
 							{partners of second cousins and second cousins once removed => DESCENDANCE 4}
 							if allKin or (kt_second_cousin_removed in relativeSet) then begin
-								while calcStateMan(randomGenerator, kt_second_cousin, kt_second_cousin_removed, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+								while calcStateMan(randomGenerator, kt_second_cousin, kt_second_cousin_removed, pOfWhom, pLastRelative, nbTotRelatives) do
 									  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
-								while calcStateWoman(randomGenerator, kt_second_cousin, kt_second_cousin_removed, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+								while calcStateWoman(randomGenerator, kt_second_cousin, kt_second_cousin_removed, pOfWhom, pLastRelative, nbTotRelatives) do
 									  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
 								{partners of second cousins once removed and second cousins twice removed => DESCENDANCE 5}
 								if allKin or (kt_second_cousin_twice_removed in relativeSet) then begin
-									while calcStateMan(randomGenerator, kt_second_cousin_removed, kt_second_cousin_twice_removed, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+									while calcStateMan(randomGenerator, kt_second_cousin_removed, kt_second_cousin_twice_removed, pOfWhom, pLastRelative, nbTotRelatives) do
 										  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
-									while calcStateWoman(randomGenerator, kt_second_cousin_removed, kt_second_cousin_twice_removed, pOfWhom, arrayChildren, pLastRelative, nbTotRelatives) do
+									while calcStateWoman(randomGenerator, kt_second_cousin_removed, kt_second_cousin_twice_removed, pOfWhom, pLastRelative, nbTotRelatives) do
 										  posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
 								end;
 							end;
@@ -6903,7 +7832,7 @@ but all the kin are nevertheless stored in the main kinship linked list, with th
 		end; {parents and siblings}
 	end;
 	
-	procedure calcKinship (randomGenerator: TRandomNumberGenerator; pEgo: pRelativeType; arrayChildren: arrayOfInfoChild; var nbTotRelatives: longint; relativeSet: KinSetType);
+	procedure calcKinship (randomGenerator: TRandomNumberGenerator; pEgo: pRelativeType; var nbTotRelatives: longint; relativeSet: KinSetType);
 	var
 		pPartner, pLastRelative: pRelativeType;
 		allKin: boolean = false;
@@ -6931,15 +7860,18 @@ but all the kin are nevertheless stored in the main kinship linked list, with th
 				(kt_grandChild in relativeSet) or
 				(kt_greatGrandChild in relativeSet)
 		then begin
-			if	(calcStateMan(randomGenerator, pEgo^.typeOfKin, kt_child, pEgo, arrayChildren, pLastRelative, nbTotRelatives) or
-				calcStateWoman(randomGenerator, pEgo^.typeOfKin, kt_child, pEgo, arrayChildren, pLastRelative, nbTotRelatives)) then
+			if	(calcStateMan(randomGenerator, pEgo^.typeOfKin, kt_child, pEgo, pLastRelative, nbTotRelatives) or
+				calcStateWoman(randomGenerator, pEgo^.typeOfKin, kt_child, pEgo, pLastRelative, nbTotRelatives)) then
 				// ego didn't enter into at least an union...
 				egoHadUnion := pEgo^.nUnions > 0;
 			posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
 			if egoHadUnion then begin
 				{partners of children and grandchildren => DESCENDANCE 2 & 3}
-				getDescendance_2_and_3 (randomGenerator, pEgo, pLastRelative, arrayChildren, nbTotRelatives, nbTotRelatives_init, posInFamily, relativeSet, allKin);
-				if g_GENPARAM.PARTNER_DECEDENT.value and not g_GENPARAM.ALL_EGO_PARTNERS_GENEALOGY.value then begin
+				getDescendance_2_and_3 (randomGenerator, pEgo, pLastRelative, nbTotRelatives, nbTotRelatives_init, posInFamily, relativeSet, allKin);
+				{the partner's ancestors are needed only to find ego's decedents}
+				if g_GENPARAM.PARTNER_DECEDENT.value and g_GENPARAM.INHERITANCE.value and g_GENPARAM.FIND_DECEDENTS.value
+						and not g_GENPARAM.ALL_EGO_PARTNERS_GENEALOGY.value then begin
+
 					// we have to reconstruct last partner's ancestry, because she/he can be a decedent
 					ascendantsForLastPartner (randomGenerator, pEgo, pLastRelative, nbTotRelatives);
 					posInFamily := pLastRelative^.indNumber - nbTotRelatives_init + 1;
@@ -6949,16 +7881,16 @@ but all the kin are nevertheless stored in the main kinship linked list, with th
 					for indPartner := 1 to pEgo^.nUnions do begin
 						pPartner := getPartner (pEgo, indPartner);
 						{partners of children and grandchildren THAT ARE NOT EGO's BLOOD KIN => DESCENDANCE 2 & 3}
-						getDescendance_2_and_3 (randomGenerator, pPartner, pLastRelative, arrayChildren, nbTotRelatives, nbTotRelatives_init, posInFamily, relativeSet, allKin);
+						getDescendance_2_and_3 (randomGenerator, pPartner, pLastRelative, nbTotRelatives, nbTotRelatives_init, posInFamily, relativeSet, allKin);
 						{ASCENDANCE}
-						getAncestry (randomGenerator, pPartner, pLastRelative, arrayChildren, nbTotRelatives, nbTotRelatives_init, posInFamily, relativeSet, allKin);
+						getAncestry (randomGenerator, pPartner, pLastRelative, nbTotRelatives, nbTotRelatives_init, posInFamily, relativeSet, allKin);
 					end;
 				end;
 				
 			end; // egoHadUnion
 		end; {DESCENDANCE OF EGO}
 		{ASCENDANCE}
-		getAncestry (randomGenerator, pEgo, pLastRelative, arrayChildren, nbTotRelatives, nbTotRelatives_init, posInFamily, relativeSet, allKin);
+		getAncestry (randomGenerator, pEgo, pLastRelative, nbTotRelatives, nbTotRelatives_init, posInFamily, relativeSet, allKin);
 		{for all individuals: we create a link to their children.}
 {$IFDEF VerboseProfiler} timeProfile_start_proc('linksParentsAndChildren'); {$ENDIF}
 		linksParentsAndChildren (pEgo);
@@ -6974,11 +7906,20 @@ if gRunFromIDE and g_GENPARAM.DEBUG.value then begin
 	checkRelatives (pEgo, g_GENPARAM.DEBUG.value and not g_GENPARAM.MULTITHREADING.value);
 end;
 {$IFDEF VerboseProfiler} timeProfile_end_proc('checkRelatives'); {$ENDIF}
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+//		{the Spanish or the Catalan rules, chosen by COUNTRY_INHERITANCE_RULES inside the second algorithm}
+		{the Spanish, Catalan, Swedish or Akan rules, chosen by COUNTRY_INHERITANCE_RULES inside the
+		 second algorithm}
+// <<< Claude 2026-11-27 end
 		if g_GENPARAM.INHERITANCE.value then begin
 {$IFDEF VerboseProfiler} timeProfile_start_proc('inheritance'); {$ENDIF}
-			lookForHeirs (pEgo);
-			lookForInheritance (pEgo);
-			// second algorithm (we will compare results afterwards)
+			{the first algorithm is a cross-check of the second, which gives every result the program
+			 writes; it follows the Spanish rules, and runs only with DEBUG}
+			if g_GENPARAM.DEBUG.value and (g_GENPARAM.countryInheritance.value = inher_Spain) then begin
+				lookForHeirs (pEgo);
+				lookForInheritance (pEgo);
+			end;
+			// second algorithm: the heirs, the decedents and the shares written in the output files
 			lookForHeirs_Spain (pEgo);
 			lookForDecedents_Spain (pEgo);
 {$IFDEF VerboseProfiler} timeProfile_end_proc('inheritance'); {$ENDIF}
@@ -7303,7 +8244,6 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 	// simulate the kinship of one ego
 	function simulKinship (	randomGenerator: TRandomNumberGenerator;
                             yearOfBirthEgo: longint;
-							arrayChildren: arrayOfInfoChild;
 							var nbTotRelatives: longint ): pRelativeType;
 	var
 		pEgo: pRelativeType;
@@ -7314,7 +8254,7 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 		pEgo^.yearBirth := yearOfBirthEgo;
 		destiny(randomGenerator, kt_ego, pEgo);
 {$IFDEF VerboseProfiler} timeProfile_start_proc('calcKinship'); {$ENDIF}
-		calcKinship(randomGenerator, pEgo, arrayChildren, nbTotRelatives, gKinToSimulate);
+		calcKinship(randomGenerator, pEgo, nbTotRelatives, gKinToSimulate);
 {$IFDEF VerboseProfiler} timeProfile_end_proc('calcKinship'); {$ENDIF}
 		result := pEgo;
 	end;
@@ -7327,8 +8267,9 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 		myThreadNumber := ind;
 		pMyData := pData;
 		setLength (pMyEgos, maxNumTrees);
-		CreateArrayChildren(arrayChildren);
 		myNumTreesStored := 0;
+		myFailed := false;
+		myErrorMessage := '';
 		myRandomGenerator := TRandomNumberGenerator.Create (false);
 		{seeded here, on the main thread. Seeding inside Execute used the RTL random(),
 		 which is not thread safe: two threads could receive the same seed and then
@@ -7376,11 +8317,19 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 			exit;
 		end;
 		if FAFinished then begin
-			myExecuteIt := true;
+			ReadBarrier;
 			FAFinished := false;
 			myNumTreesStored := numEgos;
+			WriteBarrier;
+			myExecuteIt := true;
 			result := true;
 		end;
+	end;
+
+	function TSimulEgoTree.GetAFinished: boolean;
+	begin
+		result := FAFinished;
+		ReadBarrier;
 	end;
 	
 	procedure TSimulEgoTree.Execute;
@@ -7393,6 +8342,7 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 		begin
 			if myExecuteIt then // this is the signal to start computing
 			begin
+				ReadBarrier;
  				myExecuteIt := false;
 				tSetup := Now() - tSetup;
  				tCompute := Now();
@@ -7400,12 +8350,31 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 		                ran := myRandomGenerator.alea0;
                 if g_GENPARAM.DEBUG.value then
                 	memoWriteLn (['TSimulEgoTree.Execute first random number: ', ran]);
-				self.initTrees (myNumTreesStored);
-				for ind := 0 to myNumTreesStored - 1 do begin
-					pMyEgos [ind] := simulKinship (myRandomGenerator, pMyData^.yearOfBirthEgo, arrayChildren, myTotalKinCount);
+				{an exception raised while the trees were simulated (an access violation, a
+				 range check) ended the thread with FAFinished still false, and the main thread,
+				 which waits for it, never returned: the run hung. It is now caught: the batch keeps
+				 the trees completed before the failure, so that they can be disposed of, the error
+				 is recorded for the main thread, and the batch is reported as finished in every
+				 case.}
+				ind := 0;
+				try
+					try
+						self.initTrees (myNumTreesStored);
+						for ind := 0 to myNumTreesStored - 1 do begin
+							pMyEgos [ind] := simulKinship (myRandomGenerator, pMyData^.yearOfBirthEgo, myTotalKinCount);
+						end;
+					except
+						on E: Exception do begin
+							myFailed := true;
+							myErrorMessage := E.ClassName + ': ' + E.Message;
+							myNumTreesStored := ind;	{the trees 0 to ind - 1 are complete}
+						end;
+					end;
+				finally
+					tCompute := Now() - tCompute;
+					WriteBarrier;
+					FAFinished := true;
 				end;
-				tCompute := Now() - tCompute;
-           		FAFinished := true;
 			end;
  		end;
 	end;
@@ -7414,7 +8383,6 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 		ind: longint;
 	begin
 		self.InitTrees (0);
-		DestroyArrayChildren(arrayChildren);
 		myRandomGenerator.Destroy();
 	end;
 	
@@ -7425,6 +8393,7 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 	begin
 		result := false;
 		if not FAFinished then exit;
+		ReadBarrier;
 		for ind := 0 to myNumTreesStored - 1 do begin
 			pRelative := pMyEgos [ind];
 			while pRelative <> nil do begin
@@ -8030,21 +8999,31 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 		if fieldEnabled (fn_status) then bWrite (gOutFileIndivKin, [sep, 'status']);
 		if fieldEnabled (fn_cohortDemReg) then bWrite (gOutFileIndivKin, [sep, 'cohortDemReg']);
 		if fieldEnabled (fn_motherUnionNumber) then bWrite (gOutFileIndivKin, [sep, 'motherUnionNumber']);
-		if fieldEnabled (fn_heirs) then bWrite (gOutFileIndivKin, [sep, 'heirs']);
+		if fieldEnabled (fn_heirs) then bWrite (gOutFileIndivKin, [sep, 'nHeirs']);
+		if fieldEnabled (fn_idHeirs) then
+			bWrite (gOutFileIndivKin, [sep, 'idHeirs']);
 		if fieldEnabled (fn_shareHeirs) then bWrite (gOutFileIndivKin, [sep, 'share heirs']);
 		if fieldEnabled (fn_kinHeirs) then bWrite (gOutFileIndivKin, [sep, 'typeKin heirs']);
-		if fieldEnabled (fn_decedents) then bWrite (gOutFileIndivKin, [sep, 'decedents']);
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+		if fieldEnabled (fn_yearHeirs) then bWrite (gOutFileIndivKin, [sep, 'year heirs']);
+// <<< Claude 2026-11-27 end
+		if fieldEnabled (fn_decedents) then bWrite (gOutFileIndivKin, [sep, 'nDecedents']);
+		if fieldEnabled (fn_idDecedents) then
+			bWrite (gOutFileIndivKin, [sep, 'idDecedents']);
 		if fieldEnabled (fn_shareInheritance) then bWrite (gOutFileIndivKin, [sep, 'share inheritances']);
 		if fieldEnabled (fn_kinDecedents) then bWrite (gOutFileIndivKin, [sep, 'typeKin decedents']);
+// >>> Claude 2026-11-27 start  KF-264 NEW-FEATURE
+		if fieldEnabled (fn_yearDecedents) then bWrite (gOutFileIndivKin, [sep, 'year decedents']);
+// <<< Claude 2026-11-27 end
 		if g_GENPARAM.INHERITANCE.value and g_GENPARAM.DEBUG.value then begin
-			bWrite (gOutFileIndivKin, [sep, 'nHeirs']);
-			bWrite (gOutFileIndivKin, [sep, 'heirs']);
+			bWrite (gOutFileIndivKin, [sep, 'nHeirs_1']);
+			bWrite (gOutFileIndivKin, [sep, 'heirs_1']);	{the heirs of the first algorithm; 'heirs' is the column above}
 			bWrite (gOutFileIndivKin, [sep, 'nHeirs_2']);
 			bWrite (gOutFileIndivKin, [sep, 'heirs_2']);
 			bWrite (gOutFileIndivKin, [sep, 'chkHeirs_2']);
-			bWrite (gOutFileIndivKin, [sep, 'nInheritances']);
-			bWrite (gOutFileIndivKin, [sep, 'inheritances']);
-			bWrite (gOutFileIndivKin, [sep, 'shareInheritances']);
+			bWrite (gOutFileIndivKin, [sep, 'nInheritances_1']);
+			bWrite (gOutFileIndivKin, [sep, 'inheritances_1']);
+			bWrite (gOutFileIndivKin, [sep, 'shareInheritances_1']);
 			bWrite (gOutFileIndivKin, [sep, 'nInheritances_2']);
 			bWrite (gOutFileIndivKin, [sep, 'decedents_2']);
 			bWrite (gOutFileIndivKin, [sep, 'shareDecs_2']);
@@ -8052,41 +9031,51 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 		end;
 		bWriteLn (gOutFileIndivKin, []);
 	end;
-	procedure header_GEDCOM;
+
+	procedure header_GEDCOM (fname: string);
+	{the header record of a GEDCOM 5.5.1 file and the submitter record it requires. The trailer,
+	 0 TRLR, is written by individualKin_end when the file is closed}
+	var
+		y, m, d: word;
+		nDays: longint;
 	begin
-		{gOutFileIndivKin_link is opened for the DemoCare format ONLY, so the second line
-		 this procedure used to have wrote to a handle that GEDCOM never opens. If the
-		 GEDCOM writer ever needs a second file, open it in individualKin_openFile first.
-		 The separator is a comma, like every other header in this unit.}
-		if RP.wKey then bWrite (gOutFileIndivKin, ['key', comma]);
+		DecodeDate (Date, y, m, d);
+		if IsLeapYear (y) then nDays := 366 else nDays := 365;
+		bWriteLn (gOutFileIndivKin, ['0 HEAD']);
+		bWriteLn (gOutFileIndivKin, ['1 SOUR KINFERT']);
+		bWriteLn (gOutFileIndivKin, ['2 NAME KinFert']);
+		bWriteLn (gOutFileIndivKin, ['1 DATE ', gedcomDate (y + (Date - EncodeDate (y, 1, 1) + 0.5) / nDays)]);
+		bWriteLn (gOutFileIndivKin, ['1 SUBM @SUBM1@']);
+		bWriteLn (gOutFileIndivKin, ['1 FILE ', ExtractFileName (fname)]);
+		bWriteLn (gOutFileIndivKin, ['1 GEDC']);
+		bWriteLn (gOutFileIndivKin, ['2 VERS 5.5.1']);
+		bWriteLn (gOutFileIndivKin, ['2 FORM LINEAGE-LINKED']);
+		bWriteLn (gOutFileIndivKin, ['1 CHAR UTF-8']);
+		{CONT starts a new line of the note; CONC, which joins, would need a space kept at the
+		 end of a line, and some programs remove it}
+		bWriteLn (gOutFileIndivKin, ['1 NOTE Kinship networks simulated by KinFert, a microsimulation model.']);
+		bWriteLn (gOutFileIndivKin, ['2 CONT The persons, dates and families are artificial.']);
+		bWriteLn (gOutFileIndivKin, ['2 CONT Each network is a separate tree, whose surname is "Tree" and the number of the network.']);
+		bWriteLn (gOutFileIndivKin, ['2 CONT The given name of a person is the kin type and the KinFert identifier.']);
+		bWriteLn (gOutFileIndivKin, ['0 @SUBM1@ SUBM']);
+		bWriteLn (gOutFileIndivKin, ['1 NAME KinFert']);
 	end;
 	
-	function individualKin_openFile (bootstrap_ind: longint; fileFormat: Kinship_FileFormat; var fname: string; openFile: boolean = true): KinSetType;
+	function individualKin_openFile (fileFormat: Kinship_FileFormat; var fname: string; openFile: boolean = true): KinSetType;
 	const
 		ftype_democare = '_indKin.txt';
 		ftype_link_democare = '_indKin_link.txt';
 		ftype_EgoGenealogy = '_EgoGenealogy.csv';
-		ftype_GEDCOM = '.GEDCOM';
+		ftype_GEDCOM = '.ged';	{the extension genealogy programs expect}
 		
 	var
-		sNum: string;
 		fname_link: string;
-		sharedBootstrapFile: boolean;
-		openMode: fileModes;
 		
 		ftype, ftype_link: string;
 		
 	begin
 		result := [kt_none];
 		if not g_GENPARAM.OUTPUT_INDIVIDUAL_KINSHIP_INFO.value then exit;
-		if fileFormat = out_GEDCOM then begin
-			memoWriteLn(['GEDCOM File Format not implemented yet -- Using EgoGenealogy instead']);
-			fileFormat := out_EgoGenealogy;
-		end;
-		if ( g_GENPARAM.RUNTIME[gBootstrap_nRuns].value > 1 ) and g_GENPARAM.OUTPUT_BOOTSTRAP_MULTIPLE_INDIV_FILES.value then
-			sNum := '_' + IntToStr (bootstrap_ind)
-		else
-			sNum := '';
 			
 		if fileFormat = out_DemoCare then begin
 			ftype := ftype_democare;
@@ -8099,19 +9088,9 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 			ftype_link := '';
 		end;
 		
-		{when several bootstrap replicates share ONE file, the replicates after the first
-		 must be appended, otherwise each one truncates the work of the previous ones}
-		sharedBootstrapFile := ( g_GENPARAM.RUNTIME[gBootstrap_nRuns].value > 1 ) and
-								not g_GENPARAM.OUTPUT_BOOTSTRAP_MULTIPLE_INDIV_FILES.value and
-								(bootstrap_ind > 1);
-		if sharedBootstrapFile then
-			openMode := f_append
-		else
-			openMode := f_rewrite;
-		fname := g_FileName.value;
-		fname := concat (fname, sNum, ftype);
-		if openFile then begin 
-			if ( not openFileOut(fname, 'gOUTFILEINDIVKIN', gOutFileIndivKin, kAsyncFalse, openMode) ) then
+		fname := concat (g_FileName.value, ftype);
+		if openFile then begin
+			if ( not openFileOut(fname, 'gOUTFILEINDIVKIN', gOutFileIndivKin, kAsyncFalse) ) then
 			begin
 				screenFileWriteLn(concat('Problem opening file: ', fname));
 				result := [kt_none];
@@ -8120,10 +9099,13 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 			if (fileFormat = out_DemoCare) then begin
 				{a local name: fname must keep the name of the MAIN file, because the caller
 				 uses it afterwards (individualKin_end zips it)}
-				fname_link := concat (g_FileName.value, sNum, ftype_link);
-				if ( not openFileOut(fname_link, 'gOUTFILEINDIVKIN_LINK', gOutFileIndivKin_link, kAsyncFalse, openMode) ) then
+				fname_link := concat (g_FileName.value, ftype_link);
+				if ( not openFileOut(fname_link, 'gOUTFILEINDIVKIN_LINK', gOutFileIndivKin_link, kAsyncFalse) ) then
 				begin
 					screenFileWriteLn(concat('Problem opening file: ', fname_link));
+					{the main file, already open, is closed with the failure of the link file}
+					gOutFileIndivKin.Destroy;
+					gOutFileIndivKin := nil;
 					result := [kt_none];
 					exit;
 				end;
@@ -8131,27 +9113,27 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 		end;
 			
 		if (fileFormat = out_DemoCare) then begin
-			if openFile and not sharedBootstrapFile then header_democare;
+			if openFile then header_democare;
 			
 			result := gKinToSimulate;
 			
 		end else if fileFormat = out_EgoGenealogy then begin
 		
-			if openFile and not sharedBootstrapFile then header_EgoGenealogy;
+			if openFile then header_EgoGenealogy;
 			result := gKinToSimulate;
 			
 		end else if fileFormat = out_GEDCOM then begin
 		
-			if openFile and not sharedBootstrapFile then header_GEDCOM;
+			if openFile then header_GEDCOM (fname);
 			result := gKinToSimulate;
 		end;
 	end {individualKin_openFile};
-	function individualKin_init (bootstrap_ind: longint; fileFormat: Kinship_FileFormat; var fname: string; openFile: boolean = true): boolean;
+	function individualKin_init (fileFormat: Kinship_FileFormat; var fname: string; openFile: boolean = true): boolean;
 	begin
 		result := true;
 		if not g_GENPARAM.OUTPUT_INDIVIDUAL_KINSHIP_INFO.value then exit;
 		result := false;
-		gKinToSimulate := individualKin_openFile(bootstrap_ind, fileFormat, fname, openFile);
+		gKinToSimulate := individualKin_openFile(fileFormat, fname, openFile);
 		if (gKinToSimulate = [kt_none]) then
 			exit;
 		memoWriteLn(['======================================================================']);
@@ -8187,16 +9169,69 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 		end;
 		flushIO;
 	end;
+
 	procedure checkKinship (pRel: pRelativeType; nKinsInTree: longint);
+	{The network of one ego, walked once, from the IDE only (see the call). It counted the
+	 relatives and tested nothing else: a father younger than his child passed, and a loop in
+	 the list would not have ended. Each relative is now tested:
+	   his place in the list, from his indNumber, which is ego's plus his position, so that a
+	   relative listed twice or a list that does not end is reported;
+	   his parents, born before him, and his mother alive at his birth (one month allowed for
+	   the rounding of the years);
+	   each of his unions, recorded also on the side of the partner.}
 	var
-		nKins: longint = 0;
+		nKins, maxSteps, firstNumber, pos, u, v: longint;
+		seen: array of boolean;
+		pPartner: pRelativeType;
+		found: boolean;
 	begin
-		while (pRel <> nil) do begin
+		if (pRel = nil) then exit;
+		firstNumber := pRel^.indNumber;
+		maxSteps := max (nKinsInTree, 0) + 1;
+		SetLength (seen, maxSteps + 1);
+		nKins := 0;
+		while (pRel <> nil) and (nKins <= maxSteps) do begin
 			Inc (nKins);
+			with pRel^ do begin
+				pos := indNumber - firstNumber;
+				if (pos < 0) or (pos > maxSteps) or seen [pos] then begin
+					if reportFailure (chk_kin_treeLinks, ['relative ', indNumber, ' is out of place or listed twice',
+							' in the network of ego ', firstNumber]) then breakOnFailure;
+				end else
+					seen [pos] := true;
+				if (father <> nil) and (yearBirth > 0) and (father^.yearBirth > 0) and
+						(father^.yearBirth >= yearBirth) then
+					if reportFailure (chk_kin_treeParentAge, ['father ', father^.indNumber, ' born ', father^.yearBirth,
+							', child ', indNumber, ' born ', yearBirth]) then breakOnFailure;
+				if (mother <> nil) and (yearBirth > 0) and (mother^.yearBirth > 0) then begin
+					if (mother^.yearBirth >= yearBirth) then
+						if reportFailure (chk_kin_treeParentAge, ['mother ', mother^.indNumber, ' born ', mother^.yearBirth,
+								', child ', indNumber, ' born ', yearBirth]) then breakOnFailure;
+					if (mother^.yearDeath > 0) and (mother^.yearDeath < yearBirth - 1.0 / 12.0) then
+						if reportFailure (chk_kin_treeParentAge, ['mother ', mother^.indNumber, ' died ', mother^.yearDeath,
+								', before her child ', indNumber, ' was born, ', yearBirth]) then breakOnFailure;
+				end;
+				for u := 1 to nUnions do begin
+					pPartner := getPartner (pRel, u);
+					if (pPartner = nil) then continue;
+					found := false;
+					for v := 1 to pPartner^.nUnions do
+						if (getPartner (pPartner, v) = pRel) then begin
+							found := true;
+							break;
+						end;
+					if not found then
+						if reportFailure (chk_kin_treeUnionReciprocal, ['relative ', indNumber, ', union ', u,
+								', partner ', pPartner^.indNumber]) then breakOnFailure;
+				end;
+			end;
 			pRel := pRel^.nextRelative;
 		end;
-		if nKins <> nKinsInTree then
-			breakOnFailure;
+		if (pRel <> nil) then begin
+			if reportFailure (chk_kin_treeLinks, ['the list of relatives of ego ', firstNumber,
+					' goes on beyond ', maxSteps, ' relatives']) then breakOnFailure;
+		end else if (nKins <> nKinsInTree) then
+			if reportFailure (chk_kin_relativesCount, [nKins, ' relatives found, ', nKinsInTree, ' counted']) then breakOnFailure;
 	end;
 	
 	procedure individualKin_end (fileFormat: Kinship_FileFormat; indFamily, nIndividuals: longint; fname: string;
@@ -8212,6 +9247,8 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 			flushIO;
 			exit;
 		end;
+		if (fileFormat = out_GEDCOM) then
+			bWriteLn (gOutFileIndivKin, ['0 TRLR']);
 		gOutFileIndivKin.myCloseFile;
 		if (fileFormat = out_DemoCare) then
 			gOutFileIndivKin_link.myCloseFile;
@@ -8225,7 +9262,641 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
             stopTime (tStart, '===== zipping genealogies file lasted: ');
 		end;
 	end;
-	procedure simulateKinship (randomGenerator: TRandomNumberGenerator; cohortToSimulate: longint; bootstrap_ind: longint; loopPhase: loopTypes);
+	{FALSE when the individual file could not be opened or an
+	 exception stopped the writing of the tables. run_all went on and the run was reported as
+	 finished, with incomplete output.}
+	procedure addDemoKinScript (sl: TStringList);
+	{the R script, line by line; the fields between double braces are filled in by the caller}
+	begin
+		sl.Add ('# DemoKin with the rates of the KinFert run {{NAME}} (cohort of egos {{COHORT}}), written by');
+		sl.Add ('# KinFert on {{DATE}}. The population of the run is stable: the rates are constant.');
+		sl.Add ('#');
+		sl.Add ('# Files of this folder:');
+		sl.Add ('#   rates_age.csv         by single year of age 0 to {{MAXAGE}}: exposure (woman-years) and births');
+		sl.Add ('#                         (both sexes) of the {{NEGOS}} female egos of the run, fx = births / exposure,');
+		sl.Add ('#                         and the survival probabilities px = l(x+1)/l(x) of the life tables KinFert');
+		sl.Add ('#                         used for women and men (px = 0 at the last age, which closes the table)');
+		sl.Add ('#   rates_age_parity.csv  the same exposure and births by age and parity (0 to 5, the last open):');
+		sl.Add ('#                         mx = births / exposure, births per woman-year at that parity');
+		sl.Add ('#   info.txt              summary of the run and of these rates');
+		sl.Add ('#');
+		sl.Add ('# Two models of DemoKin are run on the same rates:');
+		sl.Add ('#   - the age model of Caswell (2019), kin(), with fx and the proportion of girls at birth;');
+		sl.Add ('#   - the age by parity model of Caswell (2020), kin_multi_stage(..., parity = TRUE), with the');
+// >>> Claude 2026-11-30 start  KF-269 FIXED-MEDIUM
+//		sl.Add ('#     probabilities of a birth in the year u = m / (1 + 0.5 m) (Caswell 2020, equation 37),');
+//		sl.Add ('#     daughters f = pf * u, the same survival at every parity, and all births to age 0.');
+		sl.Add ('#     probabilities of a birth in the year u = m / (1 + 0.5 m) (Caswell 2020, equation 37), scaled');
+		sl.Add ('#     age by age so that the model has the births of the age rates (see section 2), daughters');
+		sl.Add ('#     f = pf * u, the same survival at every parity, and all births to age 0.');
+// <<< Claude 2026-11-30 end
+		sl.Add ('# Results: demokin_age.csv and demokin_parity.csv, the numbers of living and dead kin by age of');
+		sl.Add ('# ego and type of kin. Run with Rscript from this folder, or source it in RStudio.');
+		sl.Add ('');
+		sl.Add ('library(DemoKin)');
+		sl.Add ('');
+		sl.Add ('# folder of this script, from Rscript, from RStudio, or the working directory');
+		sl.Add ('local({');
+		sl.Add ('  f <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))');
+		sl.Add ('  d <- if (length(f) == 1) dirname(normalizePath(f)) else');
+		sl.Add ('    tryCatch(dirname(rstudioapi::getActiveDocumentContext()$path), error = function(e) "")');
+		sl.Add ('  if (nzchar(d) && file.exists(file.path(d, "rates_age.csv"))) setwd(d)');
+		sl.Add ('})');
+		sl.Add ('if (!file.exists("rates_age.csv")) stop("run this script from the folder of rates_age.csv")');
+		sl.Add ('');
+		sl.Add ('pf <- {{PF}}          # proportion of girls at birth used by KinFert');
+		sl.Add ('outputKin <- c("ggm", "gm", "m", "d", "gd", "ggd", "os", "ys", "oa", "ya", "coa", "cya", "nos", "nys")');
+		sl.Add ('');
+		sl.Add ('');
+		sl.Add ('# ==== 1. Age model (Caswell 2019) ====');
+		sl.Add ('');
+		sl.Add ('a  <- read.csv("rates_age.csv")');
+		sl.Add ('px <- a$px_women');
+		sl.Add ('fx <- a$fx');
+		sl.Add ('cat(sprintf("TFR %.3f, female e0 %.2f\n", sum(fx), sum(c(1, cumprod(px))[seq_along(px)]) - 0.5))');
+		sl.Add ('ageModel <- kin(p = px, f = fx, time_invariant = TRUE, birth_female = pf, output_kin = outputKin)');
+		sl.Add ('write.csv(ageModel$kin_summary, "demokin_age.csv", row.names = FALSE)');
+		sl.Add ('');
+		sl.Add ('');
+		sl.Add ('# ==== 2. Age by parity model (Caswell 2020) ====');
+		sl.Add ('');
+		sl.Add ('r <- read.csv("rates_age_parity.csv")');
+		sl.Add ('ages    <- sort(unique(r$age))');
+		sl.Add ('nAges   <- length(ages)');
+		sl.Add ('nStages <- max(r$parity) + 1');
+		sl.Add ('m <- matrix(0, nAges, nStages)');
+		sl.Add ('m[cbind(match(r$age, ages), r$parity + 1)] <- r$mx');
+// >>> Claude 2026-11-30 start  KF-269 FIXED-MEDIUM
+//		sl.Add ('u <- pmin(m / (1 + 0.5 * m), 1)');
+		sl.Add ('# Yearly probabilities of a birth by age and parity. The conversion u = m / (1 + 0.5 m) (Caswell');
+		sl.Add ('# 2020, equation 37) supposes that a woman who reaches a parity during the year can give birth');
+		sl.Add ('# again within the same year, which the birth intervals of KinFert do not allow: with it alone, the');
+		sl.Add ('# model lost 12 to 14 per cent of the births of the age rates (KDS_1898 and KDS_1740). The');
+		sl.Add ('# probabilities are therefore scaled, age by age, so that a cohort of women has the births fx of');
+		sl.Add ('# the age rates at every age; the ratios between parities at each age are kept.');
+		sl.Add ('u  <- pmin(m / (1 + 0.5 * m), 1)');
+		sl.Add ('fx <- a$fx[match(ages, a$age)]');
+		sl.Add ('p  <- c(1, rep(0, nStages - 1))                       # parity distribution of the cohort at age x');
+		sl.Add ('tfrParity <- 0');
+		sl.Add ('for (i in seq_len(nAges)) {');
+		sl.Add ('  expected <- sum(u[i, ] * p)');
+		sl.Add ('  if (expected > 0) u[i, ] <- pmin(u[i, ] * fx[i] / expected, 1)');
+		sl.Add ('  b <- u[i, ] * p');
+		sl.Add ('  tfrParity <- tfrParity + sum(b)');
+		sl.Add ('  p <- p - b');
+		sl.Add ('  p[-1] <- p[-1] + b[-nStages]');
+		sl.Add ('  p[nStages] <- p[nStages] + b[nStages]                # the last parity class is open');
+		sl.Add ('}');
+		sl.Add ('cat(sprintf("Age by parity model: total fertility %.3f, age rates %.3f\n", tfrParity, sum(fx)))');
+// <<< Claude 2026-11-30 end
+		sl.Add ('U <- lapply(seq_len(nAges), function(i) {');
+		sl.Add ('  M <- diag(nStages)                                  # the last parity class is open');
+		sl.Add ('  for (k in seq_len(nStages - 1)) {');
+		sl.Add ('    M[k, k]     <- 1 - u[i, k]');
+		sl.Add ('    M[k + 1, k] <- u[i, k]');
+		sl.Add ('  }');
+		sl.Add ('  M');
+		sl.Add ('})');
+		sl.Add ('f <- u * pf                                           # daughters per woman');
+		sl.Add ('D <- matrix(px, nAges, nStages)                       # survival does not depend on parity');
+		sl.Add ('H <- matrix(0, nAges, nStages)');
+		sl.Add ('H[1, ] <- 1                                           # all births at age 0');
+		sl.Add ('parityModel <- kin_multi_stage(U = U, f = f, D = D, H = H, birth_female = 1, parity = TRUE,');
+		sl.Add ('                               output_kin = outputKin)');
+		sl.Add ('write.csv(parityModel, "demokin_parity.csv", row.names = FALSE)');
+		sl.Add ('');
+		sl.Add ('');
+		sl.Add ('# ==== 3. Living kin at a few ages of ego, both models ====');
+		sl.Add ('');
+		sl.Add ('s1 <- ageModel$kin_summary');
+		sl.Add ('p1 <- stats::aggregate(living ~ age_focal + kin, data = parityModel, FUN = sum)');
+		sl.Add ('for (age in c(0, 30, 65)) {');
+		sl.Add ('  x <- merge(s1[s1$age_focal == age, c("kin", "count_living")],');
+		sl.Add ('             p1[p1$age_focal == age, c("kin", "living")], by = "kin")');
+		sl.Add ('  names(x) <- c("kin", "age_model", "parity_model")');
+		sl.Add ('  cat("\nLiving kin at age", age, "of ego\n")');
+		sl.Add ('  print(x, digits = 3, row.names = FALSE)');
+		sl.Add ('}');
+	end;
+
+	procedure addSocsimScript (sl: TStringList);
+	{the R script, line by line; the fields between double braces are filled in by the caller}
+	begin
+		sl.Add ('# Socsim with the rates of the KinFert run {{NAME}} (cohort of egos {{COHORT}}), written by');
+		sl.Add ('# KinFert on {{DATE}}. The population of the run is stable: the rates are constant.');
+		sl.Add ('#');
+		sl.Add ('# Files of this folder:');
+		sl.Add ('#   {{NAME}}.sup     supervisory file: one segment of {{DURATION}} months, no marriage, father');
+		sl.Add ('#                    drawn at random, no minimum birth interval (bint 0), no heterogeneity of');
+		sl.Add ('#                    fertility (hetfert 0)');
+// >>> Claude 2026-11-30 start  KF-268 NEW-FEATURE
+		sl.Add ('#   {{NAME}}_het.sup the same with a minimum birth interval of 12 months (bint 12; Socsim raises');
+		sl.Add ('#                    the rates to keep the fertility) and heterogeneous fertility (hetfert 1: each');
+		sl.Add ('#                    woman has a multiplier of her rates, mean 1, coefficient of variation 0.64)');
+// <<< Claude 2026-11-30 end
+		sl.Add ('#   rates/fert       monthly birth rates of women, fx / 12, fx being the births of both sexes per');
+		sl.Add ('#                    woman-year of the female egos of the run (all women, in union or not)');
+		sl.Add ('#   rates/mort       monthly death probabilities 1 - px^(1/12) of the KinFert life tables, women');
+		sl.Add ('#                    and men; everyone dies within the last age, {{MAXAGE}}');
+		sl.Add ('#   rates/marriage   no marriage (zero rates)');
+		sl.Add ('#   rates_age.csv    the same rates by single year of age, used below for the initial population');
+		sl.Add ('# Each line "y m r" of a Socsim rate file gives the rate r up to the upper bound of y years and m');
+		sl.Add ('# months: the rate of age x is written on the line "x+1 0", so that Socsim applies it at age x.');
+		sl.Add ('#');
+		sl.Add ('# This script writes the initial population presim.opop (a stable population with these rates,');
+// >>> Claude 2026-11-30 start  KF-268 NEW-FEATURE
+//		sl.Add ('# about initialSize persons) and presim.omar (no marriage), then runs Socsim with rsocsim:');
+		sl.Add ('# about initialSize persons) and presim.omar (no marriage), then runs Socsim with rsocsim on each');
+		sl.Add ('# of the two supervisory files, from the same initial population:');
+// <<< Claude 2026-11-30 end
+		sl.Add ('#   remotes::install_github("MPIDR/rsocsim")');
+		sl.Add ('# Run it with Rscript from this folder, or source it in RStudio.');
+		sl.Add ('');
+		sl.Add ('seed        <- 600');
+		sl.Add ('initialSize <- 20000');
+		sl.Add ('');
+		sl.Add ('local({');
+		sl.Add ('  f <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))');
+		sl.Add ('  d <- if (length(f) == 1) dirname(normalizePath(f)) else');
+		sl.Add ('    tryCatch(dirname(rstudioapi::getActiveDocumentContext()$path), error = function(e) "")');
+		sl.Add ('  if (nzchar(d) && file.exists(file.path(d, "rates_age.csv"))) setwd(d)');
+		sl.Add ('})');
+		sl.Add ('if (!file.exists("rates_age.csv")) stop("run this script from the folder of rates_age.csv")');
+		sl.Add ('');
+		sl.Add ('pf <- {{PF}}          # proportion of girls at birth used by KinFert');
+		sl.Add ('a  <- read.csv("rates_age.csv")');
+		sl.Add ('');
+		sl.Add ('');
+		sl.Add ('# ==== 1. Initial population ====');
+		sl.Add ('');
+		sl.Add ('# stable population by single year of age, by projection of a stationary population');
+		sl.Add ('stablePopulation <- function(fx, px_w, px_m, years = 200, initialPop = 20000, pFemale = 0.488) {');
+		sl.Add ('  nAges <- length(px_w)');
+		sl.Add ('  w <- pFemale * initialPop * c(1, cumprod(px_w[-nAges]))');
+		sl.Add ('  m <- (1 - pFemale) * initialPop * c(1, cumprod(px_m[-nAges]))');
+		sl.Add ('  for (y in seq_len(years)) {');
+		sl.Add ('    b <- sum(w * fx, na.rm = TRUE)');
+		sl.Add ('    w <- c(b * pFemale, w[-nAges] * px_w[-nAges])');
+		sl.Add ('    m <- c(b * (1 - pFemale), m[-nAges] * px_m[-nAges])');
+		sl.Add ('  }');
+		sl.Add ('  data.frame(age = 0:(nAges - 1), women = w, men = m)');
+		sl.Add ('}');
+		sl.Add ('');
+		sl.Add ('# Socsim population (opop format) with the age and sex structure of a stable population;');
+		sl.Add ('# dates of birth in months, a person of age x born in the year yBirth - x, yBirth being at least');
+		sl.Add ('# the oldest age so that every date of birth is positive');
+		sl.Add ('socsimStablePop <- function(popWomen, popMen, initPop = 20000, yBirth = length(popWomen)) {');
+		sl.Add ('  tot <- sum(popWomen) + sum(popMen)');
+		sl.Add ('  nW  <- round(popWomen * initPop / tot)');
+		sl.Add ('  nM  <- round(popMen * initPop / tot)');
+		sl.Add ('  ages <- seq_along(nW) - 1');
+		sl.Add ('  one <- function(n, fem) {');
+		sl.Add ('    x <- rep(ages, n)');
+		sl.Add ('    data.frame(fem = fem, dob = (yBirth - x + 1) * 12 + sample(1:12, length(x), replace = TRUE))');
+		sl.Add ('  }');
+		sl.Add ('  x <- rbind(one(nW, 1), one(nM, 0))');
+		sl.Add ('  x <- x[order(-x$dob), ]');
+		sl.Add ('  data.frame(pid = seq_len(nrow(x)), fem = x$fem, group = 1, nev = 0, dob = x$dob,');
+		sl.Add ('             mom = 0, pop = 0, nesibm = 0, nesibp = 0, lborn = 0, marid = 0,');
+		sl.Add ('             mstat = 0, dod = 0, fmult = 0)');
+		sl.Add ('}');
+		sl.Add ('');
+		sl.Add ('set.seed(seed)');
+		sl.Add ('st   <- stablePopulation(a$fx, a$px_women, a$px_men, pFemale = pf)');
+// >>> Claude 2026-11-30 start  KF-269 FIXED-MEDIUM
+		sl.Add ('# The initial population is made large enough that about targetEgoWomen women are born in the');
+		sl.Add ('# years where compare_kin_models.R takes its egos, 100 to 200 years after the start. Below');
+		sl.Add ('# replacement the population falls fast (KDS_2100: by a factor of about 30 in 200 years, with');
+		sl.Add ('# fewer than 600 births left in those years from 20,000 persons), so the size follows the growth');
+		sl.Add ('# of the population that these rates imply, between 20,000 and 1,000,000 persons.');
+		sl.Add ('womenBornPerPerson <- function(st, fx, px_w, px_m, pFemale, from = 100, to = 200) {');
+		sl.Add ('  tot <- sum(st$women) + sum(st$men)');
+		sl.Add ('  w <- st$women / tot');
+		sl.Add ('  m <- st$men / tot');
+		sl.Add ('  n <- length(w)');
+		sl.Add ('  born <- 0');
+		sl.Add ('  for (y in seq_len(to)) {');
+		sl.Add ('    b <- sum(w * fx, na.rm = TRUE)');
+		sl.Add ('    if (y > from) born <- born + b * pFemale');
+		sl.Add ('    w <- c(b * pFemale, w[-n] * px_w[-n])');
+		sl.Add ('    m <- c(b * (1 - pFemale), m[-n] * px_m[-n])');
+		sl.Add ('  }');
+		sl.Add ('  born');
+		sl.Add ('}');
+		sl.Add ('targetEgoWomen <- 15000');
+		sl.Add ('initialSize <- round(targetEgoWomen / womenBornPerPerson(st, a$fx, a$px_women, a$px_men, pf))');
+		sl.Add ('initialSize <- min(max(initialSize, 20000), 1000000)');
+// <<< Claude 2026-11-30 end
+		sl.Add ('opop <- socsimStablePop(st$women, st$men, initPop = initialSize)');
+		sl.Add ('utils::write.table(opop, "presim.opop", row.names = FALSE, col.names = FALSE)');
+		sl.Add ('writeLines(character(0), "presim.omar")');
+		sl.Add ('cat("Initial population:", nrow(opop), "persons written to presim.opop\n")');
+		sl.Add ('');
+		sl.Add ('');
+		sl.Add ('# ==== 2. Socsim ====');
+		sl.Add ('');
+		sl.Add ('if (!requireNamespace("rsocsim", quietly = TRUE)) {');
+		sl.Add ('  stop("rsocsim is not installed: remotes::install_github(\"MPIDR/rsocsim\")")');
+		sl.Add ('}');
+// >>> Claude 2026-11-30 start  KF-267 FIXED-MEDIUM, KF-268 NEW-FEATURE, KF-269 FIXED-MEDIUM
+//		sl.Add ('rsocsim::socsim(getwd(), "{{NAME}}.sup", as.character(seed))');
+		{KF-267: on a Mac, in a Google Drive folder, Socsim left result.opop empty in every run longer
+		 than a few seconds (KDS_1740, 1867, 1898 of 30 November 2026): the file is created when the
+		 run starts and written when it ends. The script now runs Socsim in a temporary folder and
+		 copies the results back. KF-268: it runs the two supervisory files in turn, each in its
+		 own R process (a second run of rsocsim in the same session hung in a test). KF-269: the
+		 birth rates of the second file are scaled so that Socsim realises the total fertility of
+		 the run, which bint and hetfert together lowered by about 4 per cent.}
+		sl.Add ('# Two runs on the same rates and initial population: {{NAME}}.sup (bint 0, hetfert 0: the births');
+		sl.Add ('# of a woman are a Poisson process at the rates of the run) and {{NAME}}_het.sup (bint 12, hetfert 1).');
+		sl.Add ('# Each runs in its own R process: a second simulation in the same R session can hang.');
+		sl.Add ('# Socsim creates its result files when the run starts and writes them when it ends. In a folder');
+		sl.Add ('# kept in step by Google Drive, Dropbox or OneDrive, the synchronisation can take over a new file');
+		sl.Add ('# during a run of more than a few seconds, and the population file is then left empty. Socsim is');
+		sl.Add ('# therefore run in a temporary folder of this computer, and its results are copied back here.');
+		sl.Add ('#');
+		sl.Add ('# Socsim raises the birth rates to make up for the minimum birth interval, but as if every woman');
+		sl.Add ('# had the same rates: with heterogeneous fertility the most fertile women lose births, and the');
+		sl.Add ('# total fertility of {{NAME}}_het.sup came out about 4 per cent low (2.89 for 3.01 with KDS_1898).');
+		sl.Add ('# Its birth rates are therefore scaled by the ratio of the total fertility of the run to the one');
+		sl.Add ('# Socsim realised, and Socsim is run again; fertility_calibration.txt records the two runs.');
+		sl.Add ('');
+		sl.Add ('rscript <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")');
+		sl.Add ('targetTFR <- sum(a$fx)');
+		sl.Add ('');
+		sl.Add ('# period total fertility of a Socsim population, women aged 10 to 59, from 100 years after the');
+		sl.Add ('# start (the initial population) to the end of the simulation');
+		sl.Add ('socsimTFR <- function(opopFile) {');
+		sl.Add ('  op <- utils::read.table(opopFile)[, c(1, 2, 5, 6, 13)]');
+		sl.Add ('  names(op) <- c("pid", "fem", "dob", "mom", "dod")');
+		sl.Add ('  t1  <- max(op$dob[op$mom == 0]) + 100 * 12');
+		sl.Add ('  t2  <- max(op$dob)');
+		sl.Add ('  op$dod[op$dod == 0] <- t2');
+		sl.Add ('  w   <- op[op$fem == 1, ]');
+		sl.Add ('  kid <- op[op$dob >= t1 & op$dob < t2 & op$mom > 0, ]');
+		sl.Add ('  ageMother <- (kid$dob - w$dob[match(kid$mom, w$pid)]) %/% 12');
+		sl.Add ('  tfr <- 0');
+		sl.Add ('  for (x in 10:59) {');
+		sl.Add ('    lo   <- pmax(w$dob + 12 * x, t1)');
+		sl.Add ('    hi   <- pmin(w$dob + 12 * (x + 1), w$dod, t2)');
+		sl.Add ('    expo <- sum(pmax(hi - lo, 0)) / 12');
+		sl.Add ('    if (expo > 0) tfr <- tfr + sum(ageMother == x, na.rm = TRUE) / expo');
+		sl.Add ('  }');
+		sl.Add ('  tfr');
+		sl.Add ('}');
+		sl.Add ('');
+		sl.Add ('# the rate file with every rate multiplied by factor');
+		sl.Add ('scaleRates <- function(file, factor) {');
+		sl.Add ('  l <- readLines(file)');
+		sl.Add ('  isRate <- grepl("^[0-9]+ [0-9]+ [0-9.eE+-]+$", l)');
+		sl.Add ('  parts  <- strsplit(l[isRate], " ")');
+		sl.Add ('  l[isRate] <- vapply(parts, function(p) paste(p[1], p[2], format(as.numeric(p[3]) * factor, digits = 12)),');
+		sl.Add ('                      character(1))');
+		sl.Add ('  writeLines(l, file)');
+		sl.Add ('}');
+		sl.Add ('');
+		sl.Add ('runSocsim <- function(work, sup) {');
+		sl.Add ('  go <- file.path(work, "go.R")');
+		sl.Add ('  writeLines(sprintf("rsocsim::socsim(%s, %s, %s)", deparse(normalizePath(work, winslash = "/")),');
+		sl.Add ('                     deparse(sup), deparse(as.character(seed))), go)');
+		sl.Add ('  system2(rscript, shQuote(go))');
+		sl.Add ('  list.files(work, pattern = "^sim_results", full.names = TRUE)');
+		sl.Add ('}');
+		sl.Add ('');
+		sl.Add ('for (sup in c("{{NAME}}.sup", "{{NAME}}_het.sup")) {');
+		sl.Add ('  if (!file.exists(sup)) next');
+		sl.Add ('  work <- file.path(tempdir(), paste0("socsim_", sub("\\.sup$", "", sup), "_", seed))');
+		sl.Add ('  unlink(work, recursive = TRUE)');
+		sl.Add ('  dir.create(file.path(work, "rates"), recursive = TRUE)');
+		sl.Add ('  file.copy(c(sup, "presim.opop", "presim.omar"), work)');
+		sl.Add ('  file.copy(file.path("rates", c("fert", "mort", "marriage")), file.path(work, "rates"))');
+		sl.Add ('  cat("\nSocsim with", sup, "\n")');
+		sl.Add ('  res  <- runSocsim(work, sup)');
+		sl.Add ('  note <- character()');
+		sl.Add ('  if (grepl("_het\\.sup$", sup) && length(res) == 1) {');
+		sl.Add ('    tfr1   <- socsimTFR(file.path(res, "result.opop"))');
+		sl.Add ('    factor <- targetTFR / tfr1');
+		sl.Add ('    note   <- sprintf("First run: total fertility %.3f for %.3f; birth rates multiplied by %.4f", tfr1,');
+		sl.Add ('                      targetTFR, factor)');
+		sl.Add ('    cat(note, "\n")');
+		sl.Add ('    if (abs(factor - 1) > 0.005) {');
+		sl.Add ('      unlink(res, recursive = TRUE)');
+		sl.Add ('      scaleRates(file.path(work, "rates", "fert"), factor)');
+		sl.Add ('      res  <- runSocsim(work, sup)');
+		sl.Add ('      tfr2 <- socsimTFR(file.path(res, "result.opop"))');
+		sl.Add ('      note <- c(note, sprintf("Second run: total fertility %.3f", tfr2))');
+		sl.Add ('      cat(note[2], "\n")');
+		sl.Add ('    }');
+		sl.Add ('  }');
+		sl.Add ('  for (d in res) {');
+		sl.Add ('    if (length(note) > 0) writeLines(note, file.path(d, "fertility_calibration.txt"))');
+		sl.Add ('    file.copy(d, getwd(), recursive = TRUE, overwrite = TRUE)');
+		sl.Add ('    copied <- file.path(getwd(), basename(d), "result.opop")');
+		sl.Add ('    if (!file.exists(copied) || file.size(copied) == 0 ||');
+		sl.Add ('        file.size(copied) != file.size(file.path(d, "result.opop"))) {');
+		sl.Add ('      warning("result.opop is missing, empty or not copied completely in ", dirname(copied))');
+		sl.Add ('    } else {');
+		sl.Add ('      cat("Results copied to", dirname(copied), "\n")');
+		sl.Add ('    }');
+		sl.Add ('  }');
+		sl.Add ('  unlink(work, recursive = TRUE)');
+		sl.Add ('}');
+// <<< Claude 2026-11-30 end
+	end;
+	
+// ==> Claude level 8  KF-180 OPEN-LOW
+//   KF-180: Input files for DemoKin and Socsim when the rates change over time
+//   KF-179 writes the files only in a stable population. You decided to leave the case of a cohort
+//   file for later, with a paragraph in the manual (end of section 14.14). The design note docs-
+//   private/DemoKin-Socsim-time-varying-regimes.md gives the method (period rates read along the
+//   cohort diagonals, fertility from a fertility-only run per cohort, years from the first cohort of
+//   the file to the last ego plus 110, one Socsim segment per year), the NWOMEN issue (DemoKin can
+//   take the KinFert cohort sizes through n, Socsim cannot), the five decisions A to E, the
+//   implementation steps, the validation plan and the points to check first.
+// <== Claude end
+// ==> Claude level 5  KF-093 KF-094 KF-095 KF-096 KF-097 KF-098 KF-099 CHECK-MEDIUM
+//   KF-093: DemoKin comparison: protocol
+//   KF-094: Feed DemoKin the realised rates, not the parameters
+//   KF-095: What must agree
+//   KF-096: What may differ, and in which direction
+//   KF-097: Second comparison with heterogeneity reduced
+//   KF-098: Say which kin the comparison cannot reach
+//   KF-099: Keep the comparison reproducible
+//   The comparison of the kin counts with DemoKin, run outside the program with the files written
+//   here. Protocol and details of each step are in the checklist; the time-varying export is in
+//   docs-private/DemoKin-Socsim-time-varying-regimes.md.
+// <== Claude end
+	procedure writeDemoKinSocsimInputs (cohort: longint);
+	{The input files of DemoKin and Socsim, each set in a zip file, from the rates of this
+	 run: the fertility of the female egos by age, and by age and parity (gDK_ tables), and the life
+	 tables KinFert used for women and men. Stable populations only: the rates are constant.}
+	const
+		kDKParityLabels: array [0..kDKMaxParity] of string = ('0', '1', '2', '3', '4', '5');
+	var
+		pDemReg: pStructDemographicRegimeSettings;
+		fs: TFormatSettings;
+		sl: TStringList;
+		px_w, px_m, fx: array [0..kDKMaxAge] of double;
+		a, k: longint;
+		expoA, birthsA, pf, pfObserved, tfr, e0w, e0m, lw, lm, q: double;
+		base, name, today, monthlyLine: string;
+// >>> Claude 2026-11-30 start  KF-268 NEW-FEATURE
+//		fileAge, fileParity, fileInfo, fileDK, fileSup, fileFert, fileMort, fileMar, fileSS: string;
+		fileAge, fileParity, fileInfo, fileDK, fileSup, fileSupHet, fileFert, fileMort, fileMar, fileSS: string;
+// <<< Claude 2026-11-30 end
+		
+		function num (x: double): string;
+		begin
+			result := FloatToStrF (x, ffGeneral, 12, 0, fs);
+		end;
+		
+		procedure fillFields;
+		var
+			j: longint;
+		begin
+			for j := 0 to sl.Count - 1 do begin
+				sl[j] := StringReplace (sl[j], '{{NAME}}', name, [rfReplaceAll]);
+				sl[j] := StringReplace (sl[j], '{{COHORT}}', IntToStr (cohort), [rfReplaceAll]);
+				sl[j] := StringReplace (sl[j], '{{DATE}}', today, [rfReplaceAll]);
+				sl[j] := StringReplace (sl[j], '{{PF}}', num (pf), [rfReplaceAll]);
+				sl[j] := StringReplace (sl[j], '{{MAXAGE}}', IntToStr (kDKMaxAge), [rfReplaceAll]);
+				sl[j] := StringReplace (sl[j], '{{NEGOS}}', IntToStr (gDK_nEgos), [rfReplaceAll]);
+				sl[j] := StringReplace (sl[j], '{{DURATION}}', '3600', [rfReplaceAll]);
+			end;
+		end;
+		
+		procedure saveTo (fileName: string);
+		begin
+			sl.SaveToFile (fileName);
+			sl.Clear;
+		end;
+		
+	begin
+		if not (g_GENPARAM.DEMOKIN_INPUT.value or g_GENPARAM.SOCSIM_INPUT.value) then exit;
+		if not StablePopulation then begin
+			memoWriteLn (['===> WARNING: the input files of DemoKin and Socsim are written for a stable population ',
+					'only (no cohort file); none written']);
+			exit;
+		end;
+		if not (kt_child in gKinToSimulate) then begin
+			memoWriteLn (['===> WARNING: the input files of DemoKin and Socsim need the children of ego, which are ',
+					'not simulated (add child to the kin types); none written']);
+			exit;
+		end;
+		if gDK_nEgos = 0 then begin
+			memoWriteLn (['===> WARNING: no female ego, so no input file of DemoKin or Socsim written']);
+			exit;
+		end;
+		pDemReg := getCohort_p (cohort);
+		fs := DefaultFormatSettings;
+		fs.DecimalSeparator := '.';
+		today := FormatDateTime ('yyyy-mm-dd', Now);
+		name := g_FileName.value;
+		base := gPathToResult + name;
+		{the rates}
+		tfr := 0;
+		e0w := 0; e0m := 0; lw := 1; lm := 1;
+		for a := 0 to kDKMaxAge do begin
+			if (a < kDKMaxAge) and (pDemReg^.mortalityInfo.survival_women [a] > 0) then
+				px_w [a] := pDemReg^.mortalityInfo.survival_women [a + 1] / pDemReg^.mortalityInfo.survival_women [a]
+			else
+				px_w [a] := 0;
+			if (a < kDKMaxAge) and (pDemReg^.mortalityInfo.survival_men [a] > 0) then
+				px_m [a] := pDemReg^.mortalityInfo.survival_men [a + 1] / pDemReg^.mortalityInfo.survival_men [a]
+			else
+				px_m [a] := 0;
+			expoA := 0; birthsA := 0;
+			for k := 0 to kDKMaxParity do begin
+				expoA := expoA + gDK_expo [a, k];
+				birthsA := birthsA + gDK_births [a, k];
+			end;
+			if expoA > 0 then fx [a] := birthsA / expoA else fx [a] := 0;
+			tfr := tfr + fx [a];
+			e0w := e0w + lw; e0m := e0m + lm;
+			lw := lw * px_w [a]; lm := lm * px_m [a];
+		end;
+		e0w := e0w - 0.5; e0m := e0m - 0.5;
+		{the proportion of girls KinFert uses at birth; the one observed among the births of the
+		 female egos, subject to sampling noise, is given in info.txt}
+		pf := pDemReg^.dp[propWomenAtBirth].value;
+		if (gDK_birthsBySex [man] + gDK_birthsBySex [woman]) > 0 then
+			pfObserved := gDK_birthsBySex [woman] / (gDK_birthsBySex [man] + gDK_birthsBySex [woman])
+		else
+			pfObserved := 0;
+		fileAge := base + '_rates_age.csv';
+		fileParity := base + '_rates_age_parity.csv';
+		fileInfo := base + '_rates_info.txt';
+		fileDK := base + '_run_demokin.R';
+		fileSup := base + '_socsim.sup';
+// >>> Claude 2026-11-30 start  KF-268 NEW-FEATURE
+		fileSupHet := base + '_socsim_het.sup';
+// <<< Claude 2026-11-30 end
+		fileFert := base + '_socsim_fert';
+		fileMort := base + '_socsim_mort';
+		fileMar := base + '_socsim_marriage';
+		fileSS := base + '_run_socsim.R';
+		sl := TStringList.Create;
+		try
+			{rates by age}
+			sl.Add ('age,exposure,births,fx,px_women,px_men');
+			for a := 0 to kDKMaxAge do begin
+				expoA := 0; birthsA := 0;
+				for k := 0 to kDKMaxParity do begin
+					expoA := expoA + gDK_expo [a, k];
+					birthsA := birthsA + gDK_births [a, k];
+				end;
+				sl.Add (IntToStr (a) + ',' + num (expoA) + ',' + num (birthsA) + ',' + num (fx [a]) + ',' +
+						num (px_w [a]) + ',' + num (px_m [a]));
+			end;
+			saveTo (fileAge);
+			{rates by age and parity}
+			sl.Add ('age,parity,exposure,births,mx');
+			for a := 0 to kDKMaxAge do
+				for k := 0 to kDKMaxParity do begin
+					if gDK_expo [a, k] > 0 then q := gDK_births [a, k] / gDK_expo [a, k] else q := 0;
+					sl.Add (IntToStr (a) + ',' + kDKParityLabels [k] + ',' + num (gDK_expo [a, k]) + ',' +
+							num (gDK_births [a, k]) + ',' + num (q));
+				end;
+			saveTo (fileParity);
+			{summary}
+			sl.Add ('Rates of the KinFert run ' + name + ', cohort of egos ' + IntToStr (cohort) + ', written on ' + today + '.');
+			sl.Add ('Stable population: the rates are constant.');
+			sl.Add ('Female egos: ' + IntToStr (gDK_nEgos) + '. Fertility: their births and exposure (woman-years, while alive), all marital states.');
+			sl.Add ('Total fertility (sum of fx): ' + num (tfr) + '. Proportion of girls at birth (pf), as used by KinFert: ' + num (pf) +
+					'; observed among the births of the female egos: ' + num (pfObserved) + '.');
+			sl.Add ('Life expectancy at birth of the life tables used: women ' + num (e0w) + ', men ' + num (e0m) + '.');
+			sl.Add ('Parity classes 0 to ' + IntToStr (kDKMaxParity) + ', the last open. Ages 0 to ' + IntToStr (kDKMaxAge) + '; px = 0 at the last age.');
+			saveTo (fileInfo);
+			{DemoKin script}
+			if g_GENPARAM.DEMOKIN_INPUT.value then begin
+				addDemoKinScript (sl);
+				fillFields;
+				saveTo (fileDK);
+				if zipFiles (base + '_DemoKin.zip', [fileAge, fileParity, fileInfo, fileDK],
+						['rates_age.csv', 'rates_age_parity.csv', 'info.txt', 'run_demokin.R']) then begin
+					DeleteFile (fileDK);
+					memoWriteLn (['DemoKin input written to ', name + '_DemoKin.zip']);
+				end;
+			end;
+			{Socsim files}
+			if g_GENPARAM.SOCSIM_INPUT.value then begin
+				sl.Add ('*************************************************************************');
+				sl.Add ('* Supervisory file written by KinFert for the run ' + name + ', cohort of egos ' + IntToStr (cohort));
+				sl.Add ('* on ' + today + '. Rates of the run (stable population): see run_socsim.R.');
+				sl.Add ('*************************************************************************');
+				sl.Add ('segments  1');
+				sl.Add ('input_file presim');
+				sl.Add ('');
+				sl.Add ('random_father 1');
+				sl.Add ('marriage_after_childbirth 0');
+				sl.Add ('marriage_eval distribution');
+				sl.Add ('marriage_queues 1');
+				sl.Add ('* no heterogeneity');
+				sl.Add ('hetfert 0');
+				sl.Add ('* no minimum birth interval');
+				sl.Add ('bint 0');
+				sl.Add ('* proportion of boys at birth, as in KinFert');
+				sl.Add ('proportion_male ' + num (1 - pf));
+				sl.Add ('');
+				sl.Add ('* 300 years, for complete kinship networks');
+				sl.Add ('duration 3600');
+				sl.Add ('include rates/fert');
+				sl.Add ('include rates/marriage');
+				sl.Add ('include rates/mort');
+				sl.Add ('run');
+				saveTo (fileSup);
+// >>> Claude 2026-11-30 start  KF-268 NEW-FEATURE
+				{the same with a minimum birth interval and heterogeneous fertility, as Socsim does by
+				 default (bint 9, hetfert 1): the births of a woman are no longer a Poisson process}
+				sl.Add ('*************************************************************************');
+				sl.Add ('* Supervisory file written by KinFert for the run ' + name + ', cohort of egos ' + IntToStr (cohort));
+				sl.Add ('* on ' + today + '. Rates of the run (stable population): see run_socsim.R.');
+				sl.Add ('* The same as ' + name + '.sup, with a minimum birth interval and heterogeneous fertility.');
+				sl.Add ('*************************************************************************');
+				sl.Add ('segments  1');
+				sl.Add ('input_file presim');
+				sl.Add ('');
+				sl.Add ('random_father 1');
+				sl.Add ('marriage_after_childbirth 0');
+				sl.Add ('marriage_eval distribution');
+				sl.Add ('marriage_queues 1');
+				sl.Add ('* heterogeneous fertility: each woman has a multiplier of her birth rates (mean 1),');
+				sl.Add ('* drawn independently of her mother''s (alpha 0, betaT 1, the defaults)');
+				sl.Add ('hetfert 1');
+				sl.Add ('* minimum birth interval of 12 months; Socsim raises the rates to keep the fertility');
+				sl.Add ('bint 12');
+				sl.Add ('* proportion of boys at birth, as in KinFert');
+				sl.Add ('proportion_male ' + num (1 - pf));
+				sl.Add ('');
+				sl.Add ('* 300 years, for complete kinship networks');
+				sl.Add ('duration 3600');
+				sl.Add ('include rates/fert');
+				sl.Add ('include rates/marriage');
+				sl.Add ('include rates/mort');
+				sl.Add ('run');
+				saveTo (fileSupHet);
+// <<< Claude 2026-11-30 end
+				sl.Add ('* Monthly birth rates of women, written by KinFert for the run ' + name + ' on ' + today + ':');
+				sl.Add ('* fx / 12, fx being the births of both sexes per woman-year of the female egos (TFR ' + num (tfr) + ').');
+				sl.Add ('* Each line "y m r" gives the rate r up to y years and m months: the rate of age x is on the line "x+1 0".');
+				sl.Add ('');
+				sl.Add ('birth 1 F single 0');
+				for a := 0 to kDKMaxAge do
+					sl.Add (IntToStr (a + 1) + ' 0 ' + num (fx [a] / 12));
+				saveTo (fileFert);
+				sl.Add ('* Monthly death probabilities 1 - px^(1/12) of the life tables of the KinFert run ' + name + ',');
+				sl.Add ('* written on ' + today + ' (e0: women ' + num (e0w) + ', men ' + num (e0m) + ').');
+				sl.Add ('* Each line "y m r" gives the rate r up to y years and m months: the rate of age x is on the line "x+1 0".');
+				sl.Add ('');
+				sl.Add ('death 1 F single');
+				for a := 0 to kDKMaxAge do begin
+					if px_w [a] > 0 then monthlyLine := num (1 - power (px_w [a], 1 / 12)) else monthlyLine := '1';
+					sl.Add (IntToStr (a + 1) + ' 0 ' + monthlyLine);
+				end;
+				sl.Add ('');
+				sl.Add ('death 1 M single');
+				for a := 0 to kDKMaxAge do begin
+					if px_m [a] > 0 then monthlyLine := num (1 - power (px_m [a], 1 / 12)) else monthlyLine := '1';
+					sl.Add (IntToStr (a + 1) + ' 0 ' + monthlyLine);
+				end;
+				saveTo (fileMort);
+				sl.Add ('* No marriage: the father of a child is drawn at random (random_father 1 in the .sup file)');
+				sl.Add ('marriage 1 F single');
+				sl.Add ('0 1 0');
+				sl.Add ('12 1 0');
+				sl.Add ('100 1 0');
+				sl.Add ('');
+				sl.Add ('marriage 1 M single');
+				sl.Add ('0 1 0');
+				sl.Add ('12 1 0');
+				sl.Add ('100 1 0');
+				saveTo (fileMar);
+				addSocsimScript (sl);
+				fillFields;
+				saveTo (fileSS);
+// >>> Claude 2026-11-30 start  KF-268 NEW-FEATURE
+//				if zipFiles (base + '_Socsim.zip', [fileSup, fileFert, fileMort, fileMar, fileSS, fileAge],
+//						[name + '.sup', 'rates/fert', 'rates/mort', 'rates/marriage', 'run_socsim.R', 'rates_age.csv']) then begin
+//					DeleteFile (fileSup); DeleteFile (fileFert); DeleteFile (fileMort); DeleteFile (fileMar); DeleteFile (fileSS);
+				if zipFiles (base + '_Socsim.zip', [fileSup, fileSupHet, fileFert, fileMort, fileMar, fileSS, fileAge],
+						[name + '.sup', name + '_het.sup', 'rates/fert', 'rates/mort', 'rates/marriage', 'run_socsim.R',
+						 'rates_age.csv']) then begin
+					DeleteFile (fileSup); DeleteFile (fileSupHet); DeleteFile (fileFert); DeleteFile (fileMort); DeleteFile (fileMar);
+					DeleteFile (fileSS);
+// <<< Claude 2026-11-30 end
+					memoWriteLn (['Socsim input written to ', name + '_Socsim.zip']);
+				end;
+			end;
+			{the shared files, once in the zips}
+			if not gOutputFailed then begin
+				DeleteFile (fileAge); DeleteFile (fileParity); DeleteFile (fileInfo);
+			end;
+		finally
+			sl.Free;
+		end;
+	end;
+
+	function simulateKinship (randomGenerator: TRandomNumberGenerator; cohortToSimulate: longint; loopPhase: loopTypes): boolean;
 	var
 		pDemReg: pStructDemographicRegimeSettings;
 		ageEgoInd: longint;
@@ -8239,7 +9910,6 @@ if checkFalse (chk_kin_ageEgoAddToTableKinship, (ageEgo = 0),
 		pEgo: pRelativeType;
 		nIndividuals: longint = 0;
 		fileFormat: Kinship_FileFormat;
-		arrayChildren: arrayOfInfoChild;
 		
         indThread, numThreads: longint;
         egoData: EgoTreeData;
@@ -8258,8 +9928,41 @@ indEgoValues: longint;
 		tmp: longint;
 		cleanUpThread: TSimulEgoTreeCleanUp;
 		CTFR50: double;
+		workerError: string;
+		
+		procedure stopAfterFailure (const message: string);
+		{a worker that failed, or an individual file that could not be
+		 opened, used to leave the worker threads running (a bare exit, or a wait that never
+		 ended). The workers are cleaned up and stopped, the array of children is freed and the
+		 individual files are closed without being zipped; simulateKinship then returns false
+		 and run_all reports the run as stopped.}
+		var
+			k: longint;
+		begin
+			memoWriteLn (['===> ERROR: ', message]);
+			if MULTITHREADING and not allThreadsCleanedUp then begin
+				for k := 0 to length (gMyThreadObjects) - 1 do
+					if gMyThreadObjects[k] <> nil then begin
+						gMyThreadObjects[k].CleanUp;
+						gMyThreadObjects[k].Terminate;
+						gMyThreadObjects[k] := nil;
+					end;
+				allThreadsCleanedUp := true;
+			end;
+			if gOutFileIndivKin <> nil then begin
+				gOutFileIndivKin.Destroy;
+				gOutFileIndivKin := nil;
+			end;
+			if gOutFileIndivKin_link <> nil then begin
+				gOutFileIndivKin_link.Destroy;
+				gOutFileIndivKin_link := nil;
+			end;
+		end;
 		
 	begin {simulateKinship}
+		result := false;
+		allThreadsCleanedUp := true;	{no worker yet: set to false once they are created}
+		workerError := '';
 		tStart := Now();
 		if (g_GENPARAM.TALKATIVE.value) then begin
 			tStart_interm := Now();
@@ -8267,29 +9970,39 @@ indEgoValues: longint;
 		
         indThread := 0;
 		MULTITHREADING := g_GENPARAM.MULTITHREADING.value and g_GENPARAM.MULTITHREADING_SIMKIN.value and (gMaxThreads > 1);
-		if g_GENPARAM.USE_ARRAY_CHILDREN.value then
-			CreateArrayChildren(arrayChildren{%H-});
 {$IFDEF VerboseProfiler}
 timeProfile_init(1000);
 timeProfile_talkative();
 {$ENDIF}
 {$IFDEF VerboseProfiler} timeProfile_start_proc('simulateKinship'); {$ENDIF}
 gCheckRelativesCount := 0;
+{$IFDEF LAZARUS_GUI}
 arr[0] := UtilesForm.FromFamily();
 arr[1] := UtilesForm.ToFamily();
+{$ELSE}
+arr[0] := gViewFromEgo;	{the values the Debug window starts from}
+arr[1] := gViewToEgo;
+{$ENDIF}
 		pDemReg := getCohort_p (cohortToSimulate);
 		if MULTITHREADING then begin
 			egoData.yearOfBirthEgo := cohortToSimulate;
 			// estimate the optimal number of genealogical trees for each thread object
 			// simulating 20 trees
 			aThreadObject := TSimulEgoTree.Create(@egoData, 0, 20);
-			repeat until aThreadObject.Simulate (20);
-			repeat until aThreadObject.AFinished;
+			while not aThreadObject.Simulate (20) do ThreadSwitch;
+			while not aThreadObject.AFinished do ThreadSwitch;
+			if aThreadObject.myFailed then begin
+				workerError := aThreadObject.myErrorMessage;
+				aThreadObject.CleanUp;
+				aThreadObject.Terminate;
+				allThreadsCleanedUp := true;	{no worker of the run exists yet}
+				stopAfterFailure ('the kinship worker that estimates the batch size failed: ' + workerError);
+				exit;
+			end;
 			optimalNumberOfTrees := g_GENPARAM.OPTIMAL_TREES.value;
 			optimalNumberOfTrees := max (optimalNumberOfTrees, trunc(600000 / aThreadObject.meanNumberOfKin));
 			aThreadObject.CleanUp;
 			aThreadObject.Terminate;
-			// aThreadObject.Destroy;
 			// now select a value for optimalNumberOfTrees function of the number of threads
 			// we have two possible cases: the number of threads is sufficient to compute
 			// everything in one step, or on the contrary, we need to run various batches of threads
@@ -8342,8 +10055,17 @@ gIndEgo := 0;
 		
 		{g_InfoParents is decided once per run, before initComputeStatesKinship sizes and
 		 zeroes the ego-parent arrays. See setInfoParents in this unit.}
-		if not individualKin_init (bootstrap_ind, fileFormat, fname{%H-}, ((loopPhase = k_onlyOne) or (loopPhase = k_first))) then
+//   A failure to open the link file leaves the main file open and skips all
+//   cleanup
+//   In individualKin_openFile, the link file failing to open leaves the main file open; the caller
+//   in simulateKinship then takes a bare exit, which skips writeTables, DestroyArrayChildren and
+//   all thread cleanup, leaving workers spinning.
+		if not individualKin_init (fileFormat, fname{%H-}, ((loopPhase = k_onlyOne) or (loopPhase = k_first))) then
+		begin
+			stopAfterFailure ('the individual kinship file could not be opened');
 			exit;
+		end;
+//			exit;
 		indEgo := 0;		{counts the egos of THIS cohort: the loop below tests it against nEgoPar}
 		stepEgos := 0;
         //if gRunFromIDE then
@@ -8354,6 +10076,15 @@ gIndEgo := 0;
 		timeForTrees := Now();
 		while indEgo < pDemReg^.lp[nEgoPar].value do
 		begin
+// ==> Claude level 8  KF-146 OPEN-LOW
+//   KF-146: The dead ego breakpoints
+//   15 November 2026: the bracket is gone; the block {$IFDEF DEBUG - NOT THREAD AWARE} is still in
+//   Kinship.pas.
+//   gIndEgo is updated only inside {$IFDEF DEBUG - NOT THREAD AWARE}, which FPC reads as {$IFDEF
+//   DEBUG}; the Debug symbol was removed on 29 August, so the block is dead. The two breakpoints
+//   (gViewEgos and the Debug dialog range) have not worked since. Restore them under a live symbol,
+//   or remove them and the dialog field.
+// <== Claude end
 {$IFDEF DEBUG - NOT THREAD AWARE}
 gIndEgo := indEgo + 1;
 if (gIndEgo >= arr[0]) and (gIndEgo <= arr[1]) then
@@ -8383,7 +10114,9 @@ for indEgoValues := 0 to length (gViewEgos)-1 do
 								tmp := indThread + 1;
 								memoWriteLn (['Thread ', tmp, ' started']);
 							end;
-							repeat until gMyThreadObjects[indThread].simulate(numberOfEgosToSimulateInNextThread);
+
+							while not gMyThreadObjects[indThread].simulate(numberOfEgosToSimulateInNextThread) do
+								ThreadSwitch;
 							Inc (numThreads);
 						end;
 					end;
@@ -8393,6 +10126,16 @@ for indEgoValues := 0 to length (gViewEgos)-1 do
 						for indThread := 0 to numThreads - 1 do begin
 							if not gMyThreadObjects[indThread].AFinished then allThreadsTerminated := false;
 						end;
+						if not allThreadsTerminated then
+							ThreadSwitch;
+					end;
+					for indThread := 0 to numThreads - 1 do
+						if gMyThreadObjects[indThread].myFailed and (workerError = '') then
+							workerError := 'kinship worker ' + IntToStr (indThread + 1) + ' of cohort ' +
+								IntToStr (cohortToSimulate) + ' failed: ' + gMyThreadObjects[indThread].myErrorMessage;
+					if workerError <> '' then begin
+						stopAfterFailure (workerError);
+						exit;
 					end;
 					if (g_GENPARAM.TALKATIVE.value) then begin
 						stopTime (tStart_interm, '===== ending one round of multithreading initialisation after: ');
@@ -8421,7 +10164,7 @@ for indEgoValues := 0 to length (gViewEgos)-1 do
 				end;
 			end else begin
 				nKinsInTree := nbTotRelatives;
-				pEgo := simulKinship(randomGenerator, cohortToSimulate, arrayChildren, nbTotRelatives);
+				pEgo := simulKinship(randomGenerator, cohortToSimulate, nbTotRelatives);
 				nKinsInTree := nbTotRelatives - nKinsInTree;
 				addToTableKinship(pEgo, kSetAgesEgo, gOut_totKinship[g_nRuns_aggrKinship-1], g_NumKinByAgeEgo[g_nRuns_aggrKinship-1]);
 				addToStatesKinship(pEgo);
@@ -8434,11 +10177,9 @@ for indEgoValues := 0 to length (gViewEgos)-1 do
 										stepEgos,
 										timeForTrees,
 										nEgosSimulatedInTimeSlot);
-{				if gRunFromIDE then
+				{the network is walked from the IDE only: see checkKinship}
+				if gRunFromIDE then
 					checkKinship (pEgo, nKinsInTree);
-                memoWriteLn (['Tree with: ', nKinsInTree, ' kin']);
-                flushIO();
-}               
 				disposeKinship(pEgo);
 			end;
 		end; {while indEgo < pDemReg^.lp[nEgoPar].value do}
@@ -8454,6 +10195,7 @@ for indEgoValues := 0 to length (gViewEgos)-1 do
 		gFirstRelativeInFile := nbTotRelatives;
 		gIndividualsInFile := gIndividualsInFile + nIndividuals;
 		stopTime (tStart, '***=====*** simulateKinship in total lasted: ');
+		memoryReport ('at the end of the kinship simulation');
 {$IFDEF VerboseProfiler} timeProfile_start_proc('individualKin_end'); {$ENDIF}
 		individualKin_end (fileFormat, gFirstFamilyInFile, gIndividualsInFile, fname,
 							((loopPhase = k_onlyOne) or (loopPhase = k_last)));
@@ -8464,6 +10206,7 @@ for indEgoValues := 0 to length (gViewEgos)-1 do
 		if g_GENPARAM.MULTITHREADING.value and g_GENPARAM.MULTITHREADING_SIMKIN.value then begin
             cleanUpThread.Terminate;
             cleanUpThread.WaitFor;
+            FreeAndNil (cleanUpThread);	{FreeOnTerminate is false for this class}
             allThreadsCleanedUp := true;
 		end;
 try
@@ -8476,14 +10219,20 @@ end;
 		end;
 {$IFDEF VerboseProfiler} timeProfile_start_proc('writeTables'); {$ENDIF}
 		writeTables (writeInfo);
+		if (loopPhase = k_onlyOne) or (loopPhase = k_last) then
+			writeDemoKinSocsimInputs (cohortToSimulate);
 {$IFDEF VerboseProfiler} timeProfile_end_proc('writeTables'); {$ENDIF}
 		if (g_GENPARAM.TALKATIVE.value) then begin
 			stopTime (tStart_interm, '===== writeTables lasted: ');
 		end;
+		result := true;
 		
 except
 On E: Exception Do
-breakOnFailure;
+begin
+	writeAndWaitConst (['===> ERROR: exception in simulateKinship: ', E.Message]);
+	breakOnFailure;
+end;
 end;
 {$IFDEF VerboseProfiler} timeProfile_end_proc('simulateKinship'); {$ENDIF}
 		if g_GENPARAM.MULTITHREADING.value and g_GENPARAM.MULTITHREADING_SIMKIN.value then begin
@@ -8497,8 +10246,6 @@ end;
 					end;
 				end;
 		end;
-		if g_GENPARAM.USE_ARRAY_CHILDREN.value then
-				DestroyArrayChildren(arrayChildren);
 
 		{Guarded like every other interim timer of this routine. tStart_interm is set only when
 		 TALKATIVE is on, so with it off this line measured from an unset TDateTime, that is

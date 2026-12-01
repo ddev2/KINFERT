@@ -28,6 +28,11 @@ program compareruns;
   from a script. A file present in one folder only counts as a difference.
 
   Columns are separated by tabs, which is what the program writes.
+// >>> Claude 2026-11-08 start
+
+  The first line of a result file gives the date and time of the run. It differs between any
+  two runs, so it is not compared (KF-067).
+// <<< Claude 2026-11-08 end
   ---------------------------------------------------------------------------------- }
 
 uses
@@ -35,6 +40,9 @@ uses
 
 const
 	kTab = #9;
+// >>> Claude 2026-11-08 start
+	kStamp = 'The date (DD/MM/YY) and time are:';	{KF-067: the time stamp of a result file}
+// <<< Claude 2026-11-08 end
 
 var
 	tolerance: double = 0.0;
@@ -139,6 +147,10 @@ var
 				break;
 			end;
 			if (lineA = lineB) then continue;
+// >>> Claude 2026-11-08 start
+			if (copy (lineA, 1, length (kStamp)) = kStamp) and (copy (lineB, 1, length (kStamp)) = kStamp) then
+				continue;	{KF-067: two runs never have the same time stamp}
+// <<< Claude 2026-11-08 end
 			splitLine (lineA, cellsA);
 			splitLine (lineB, cellsB);
 			if (cellsA.Count <> cellsB.Count) then begin

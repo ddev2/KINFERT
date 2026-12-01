@@ -6,12 +6,12 @@ uses
 	{$IFDEF UNIX}
 	cthreads,
 	{$ENDIF}
-	Forms, // this includes the LCL widgetset
-	Declarations, StringOfLib, Math, SysUtils
+	{the window units in the KinFert program only; kinfertcli, the program without windows, is built
+	 without LAZARUS_GUI and without the LCL. The zip units are not window units: both programs zip}
 {$IFDEF LAZARUS_GUI}
-	, Dialogs, Classes, zipper, FileUtil, LazFileUtils
+	Forms, Dialogs,
 {$ENDIF}
-;
+	Declarations, StringOfLib, Math, SysUtils, Classes, zipper, FileUtil, LazFileUtils;
 
 function checkDebugLongint(a, min, max: longint): boolean;
 	procedure DumpExceptionCallStack(E: Exception);
@@ -34,6 +34,7 @@ type
 		FAFinished: boolean;
 		lastIOResult: longint;
 		IOMode: fileModes;
+		closeDone: boolean;	{myCloseFile has run; a second call does nothing}
 		
 		constructor Create (fileName: string; out res: longint; name: string; mode: fileModes = f_rewrite; ind: longint = kNotDefined); overload;
 		destructor Destroy; override;
@@ -66,23 +67,47 @@ var
 	gOutFileIndivKeys: TFileType;
 	gDebugFile: TFileType;
 	gDebugError: boolean = false;
+	{gConfigFileInError is set when
+	 the configuration file read last, or its cohort file, held an error, and cleared when a file
+	 is read without one or the defaults are restored; doIt refuses to run while it is set.
+	 gRunStopped is set when a run is refused, fails or raises, so that the end of the run says
+	 so instead of 'finished'.}
+	gConfigFileInError: boolean = false;
+	gRunStopped: boolean = false;
 	{Where writeAndWait sends its message so that it reaches verification.txt as well as
 	 the memo. Verification.pas uses Utilities, so Utilities cannot use Verification; the
 	 dependency is turned round with this hook, which Verification sets in its own
 	 initialization. While it is nil, writeAndWait behaves exactly as it used to.}
 type
 	TProblemReporter = procedure (const message: string);
+	{What myHalt raises. It used to call halt, which ended the program from wherever it stood:
+	 inside a worker thread, with files open and half written, without the end of run report.
+	 An exception goes through the handlers that are already there (doIt for a serial run, the
+	 worker and its coordinator for a threaded one), so the run ends as STOPPED, the files are
+	 closed and the cause is in the log.}
+	EKinFertStop = class (Exception);
 var
 	gProblemReporter: TProblemReporter = nil;
 	gDebugFertFile: TFileType;
+	{set when a file asked for could not be written in full (a zip that failed). run_all
+	 reads it at the end of the run and reports the run as stopped instead of finished}
+	gOutputFailed: boolean = false;
 	//gFiles: TStoreFiles;
 
 	procedure initFiles;
 	
 	function AreArraysEqual_Sex(const A, B: arrayOfSex): Boolean;
 
-{$IFDEF LAZARUS_GUI}
 	function zipIt (filenameWithPath: string): boolean;
+	function zipFiles (zipNameWithPath: string; const srcFiles, archiveNames: array of string): boolean;
+{$IFNDEF LAZARUS_GUI}
+	{one line of the main steps on the terminal, with kinfertcli -q}
+	procedure consoleStep (const s: string);
+	procedure consoleSaveRunLog (const fileName: string);
+	procedure consoleClearRunLog;
+var
+	gConsoleQuiet: boolean = false;	{kinfertcli -q: only the main steps on the terminal (consoleStep), the log is still kept}
+	gConsoleSilent: boolean = false;	{kinfertcli -s: nothing on the terminal, the log is still kept}
 {$ENDIF}
 
 	procedure stopTime (var tStart: TDateTime; message:string);
@@ -115,15 +140,19 @@ var
 
 	function openFileOut(sFichOut: string; name: string; out outFile: TFileType; aSync: boolean = true; mode: fileModes = f_rewrite): boolean;
 	function openFileOutWithPath(sFichOut: string; name: string; out outFile: TFileType; aSync: boolean = true; mode: fileModes = f_rewrite): boolean;
-	function initSpecificFileOut(sFichOut: string; bootstrap_ind: longint): boolean;
-	function initAggrKinshipFile (s: string; checkFileExists: boolean; bootstrap_ind: longint): boolean;
+	function initSpecificFileOut(sFichOut: string): boolean;
+	function initAggrKinshipFile (s: string; checkFileExists: boolean): boolean;
 
 	procedure AsyncCloseFiles;
 	procedure closeAllFiles;
+	procedure waitForQueuedClose;
 
 	procedure writeDebugOld (const Args: Array of const);
 	procedure writeAndWait (s: string);
 	procedure writeAndWaitConst (const Args: Array of const);
+	{the limit on repeated error messages in the log: see messageShown}
+	procedure messageLimitReset;
+	procedure messageLimitReport;
 	procedure myHalt (const Args: Array of const);
 	procedure fileScreenWrite (outFile: TFileType; const Args: Array of const; writeToFile: boolean = true);
 	procedure fileScreenWriteLn (outFile: TFileType; const Args: Array of const;
@@ -144,11 +173,12 @@ var
 	procedure FlushIO;
 
 	function str_float (float: double; minFloatDigitsInFile: longint = 0): string;
+	{an age: whole years when OUTPUT_INDIVIDUAL_AGE_FLOAT is off, str_float otherwise}
+	function str_age (age: double; minFloatDigitsInFile: longint = 0): string;
 	procedure writeArrayOfDouble (outFile: TFileType; sep: string; const ad: Array of double);
 	procedure writeLnArrayOfDouble (outFile: TFileType; sep: string; const ad: Array of double);
 	procedure writeArrayOfDoubleOffset (outFile: TFileType; sep: string; const ad: Array of double; offset: longint);
 	procedure writeLnArrayOfDoubleOffset (outFile: TFileType; sep: string; const ad: Array of double; offset: longint);
-	procedure writeOneArrayOfDouble (fileName: string; const ad: Array of double);
 
 	{dumpArray writes one array to <results>/<name>.txt as two tab separated rows, the
 	 indices then the values, so the file opens directly in a spreadsheet. Intended for
@@ -173,9 +203,9 @@ var
 	procedure write_Value_ArrayOfLongintName (outFile: TFileType; sep: string; const al: Array of longintName; removeOptional: boolean = false);
 	procedure writeLn_Value_ArrayOfLongintName (outFile: TFileType; sep: string; const al: Array of longintName; removeOptional: boolean = false);
 
-	function openFileKeys (oneFile: boolean; bootstrap_ind: longint = 0): boolean;
+	function openFileKeys: boolean;
 	procedure writeKeys;
-	procedure closeFileKeys (doIt: boolean);
+	procedure closeFileKeys;
 
 	procedure screenFileWrite (s: string; forceWrite: boolean = false);
 	procedure screenFileWriteLn (s: string; forceWrite: boolean = false);
@@ -201,6 +231,12 @@ var
 	function PartnershipStatusToStr (s: PartnershipStatusesType): string;
 	
 	function writeResults (res: outputKind_boolean): boolean;
+	{The memory the program occupies, as the system counts it: what it uses now and the most it has
+	 held since it started, in megabytes. False on a system without a way to ask.}
+	function processMemoryMB (out currentMB, peakMB: double): boolean;
+	{One line in the log: the memory at the stage named.}
+	procedure memoryReport (const stage: string);
+	procedure processorReport;
 	
 	var
 		// when g_silentMode is true, we compute only, without any outputs,
@@ -215,8 +251,51 @@ uses DemographicRegime, Nuptiality
 {$ENDIF}
 ;
 
+	{the limit on repeated error messages, used by writeAndWait before its place below}
+	function messageShown (const s: string): boolean; forward;
+	procedure memoWriteLnNoLimit (const s: string); forward;
+
+{THE MEMORY OF THE PROCESS, one way per system. Linux: the file /proc/self/status, lines VmRSS
+ (resident now) and VmHWM (the highest resident). macOS: task_info, which gives the resident size
+ now and its maximum. Windows: GetProcessMemoryInfo, the working set now and its peak. The
+ declarations are written here rather than taken from the Windows unit, whose names would hide
+ some of SysUtils in this unit (DeleteFile among them).}
+{$IFDEF DARWIN}
+type
+	TKFMachTaskBasicInfo = record
+		virtual_size, resident_size, resident_size_max: QWord;
+		user_time_sec, user_time_usec, system_time_sec, system_time_usec: longint;
+		policy, suspend_count: longint;
+	end;
+const
+	kMACH_TASK_BASIC_INFO = 20;
+var
+	mach_task_self_: longword; cvar; external;
+function task_info (target_task: longword; flavor: longint; task_info_out: pointer;
+		var task_info_outCnt: longword): longint; cdecl; external 'c' name 'task_info';
+{$ENDIF}
+{$IFDEF WINDOWS}
+type
+	TKFProcessMemoryCounters = record
+		cb, PageFaultCount: longword;
+		PeakWorkingSetSize, WorkingSetSize,
+		QuotaPeakPagedPoolUsage, QuotaPagedPoolUsage,
+		QuotaPeakNonPagedPoolUsage, QuotaNonPagedPoolUsage,
+		PagefileUsage, PeakPagefileUsage: PtrUInt;
+	end;
+function KF_GetCurrentProcess: THandle; stdcall; external 'kernel32.dll' name 'GetCurrentProcess';
+function KF_GetProcessMemoryInfo (process: THandle; var counters: TKFProcessMemoryCounters;
+		cb: longword): LongBool; stdcall; external 'psapi.dll' name 'GetProcessMemoryInfo';
+{$ENDIF}
+
 var
 	g_CriticalSection: TRTLCriticalSection;
+	gCriticalSectionReady: boolean = false;	{g_CriticalSection is initialised and not yet done}
+	gCloseFilesPending: longint = 0;		{1 from AsyncCloseFiles until the queued closeAllFiles has run}
+	{kinfertcli: one writer at a time for the terminal, the log file and the output files}
+	gConsoleCriticalSection: TRTLCriticalSection;
+	gConsoleRunLog: TStringList = nil;	{the log of the run under way, saved as <name>_LOG.TXT}
+	gConsoleLine: string = '';			{the line memoWrite has begun}
   
 	function AreArraysEqual_Sex(const A, B: arrayOfSex): Boolean;
 	var
@@ -242,9 +321,18 @@ var
 		indThread := ind;
 		lastIOResult := 0;
 		IOMode := mode;
+		closeDone := false;
 		
 		res := 0;
 		IOResult;
+		{the name buffer of a TextFile has room for 255 characters: a longer path was cut there without
+		 an error, so two output files whose names differ only after that point were the same file
+		 and one overwrote the other while the run said it had finished. The run is stopped instead,
+		 with the path in the message. A shorter output folder or OUTPUT_SHORTFILENAME avoids it.}
+		if (mode <> f_none) and (Length (fileNameWithPath) > High (TextRec (fileHandle).Name)) then
+			raise EInOutError.Create ('the path of an output file is longer than the ' +
+				IntToStr (High (TextRec (fileHandle).Name)) + ' characters this program can open (' +
+				IntToStr (Length (fileNameWithPath)) + '): ' + fileNameWithPath);
 
 {$I-}
 		if (mode <> f_none) then
@@ -278,6 +366,11 @@ var
 
 	procedure TFileType.myCloseFile;
 	begin
+		{a file closed twice (by the end of a cohort and by the cleanup of a stopped run)
+		 left I/O error 103 and wrote the end-of-file message a second time. The second call now
+		 does nothing.}
+		if closeDone then exit;
+		closeDone := true;
 		finished;
 {$I-}
 		IOResult;
@@ -293,6 +386,7 @@ var
 		if aSync and writtenTo and not FAFinished then begin
 			cWrite (self, self.messageEnd);
 			repeat
+				ThreadSwitch;
 			until FAFinished;
 		end;
 	end;
@@ -355,7 +449,62 @@ var
 		//gFiles := TStoreFiles.Create();
 	end;
 
-{$IFDEF LAZARUS_GUI}
+	function zipFiles (zipNameWithPath: string; const srcFiles, archiveNames: array of string): boolean;
+	{One zip of several files, each under its name in the archive (which may contain a
+	 folder, as rates/fert). Written under a unique temporary name and given its final name once
+	 complete, an older zip of that name being kept if the new one cannot take its place, as zipIt
+	 does. The files themselves are not deleted. FALSE, with gOutputFailed set, on any failure.}
+	var
+		zip: TZipper;
+		stagingGUID: TGUID;
+		stagingName, backupName: string;
+		error: string = '';
+		ind: longint;
+		installed: boolean;
+	begin
+		result := false;
+		CreateGUID (stagingGUID);
+		stagingName := zipNameWithPath + '.' + Copy (GUIDToString (stagingGUID), 2, 36) + '.tmp';
+		zip := TZipper.Create;
+		try
+			try
+				zip.FileName := stagingName;
+				zip.UseLanguageEncoding := true;
+				for ind := 0 to high (srcFiles) do
+					zip.Entries.AddFileEntry (srcFiles[ind], archiveNames[ind]);
+				zip.ZipAllFiles;
+			except
+				on E: Exception do
+					error := E.Message;
+			end;
+		finally
+			zip.Free;
+		end;
+		if error = '' then begin
+			installed := RenameFile (stagingName, zipNameWithPath);
+			if not installed and FileExists (zipNameWithPath) then begin
+				backupName := zipNameWithPath + '.' + Copy (GUIDToString (stagingGUID), 2, 36) + '.old';
+				if RenameFile (zipNameWithPath, backupName) then begin
+					installed := RenameFile (stagingName, zipNameWithPath);
+					if installed then
+						DeleteFile (backupName)
+					else
+						RenameFile (backupName, zipNameWithPath);
+				end;
+			end;
+			if installed then
+				result := true
+			else
+				error := 'the zip could not be given its name (error ' + IntToStr (GetLastOSError) + ')';
+		end;
+		if not result then begin
+			if FileExists (stagingName) and not DeleteFile (stagingName) then
+				memoWriteLn (['===> WARNING: the temporary zip ', stagingName, ' could not be deleted']);
+			memoWriteLn (['===> ERROR: ', zipNameWithPath, ' could not be written: ', error]);
+			gOutputFailed := true;
+		end;
+	end;
+
 	function zipIt (filenameWithPath: string): boolean;
 	const
   		MB = 1024*1024;
@@ -363,20 +512,50 @@ var
 		zip: TZipper;
 		error: string = '';
 		fileNameForZip, filenameToZipWithPath, fileNameToZipWithoutPath: RawByteString;
+		stagingGUID: TGUID;
+		stagingName, backupName: string;
+		
+		procedure removeStaging;
+		{the zip under its temporary name is removed; if it cannot be, its name is given}
+		begin
+			if FileExists (stagingName) and not DeleteFile (stagingName) then
+				memoWriteLn (['===> WARNING: the temporary zip ', stagingName, ' could not be deleted (error ',
+						GetLastOSError, ')']);
+		end;
+		
+		function installZip: boolean;
+		{gives the complete zip its final name. Where renaming onto an existing file is refused
+		 (Windows), the older zip is moved aside first and put back if the new one cannot take
+		 its place, so that it is never lost}
+		begin
+			result := RenameFile (stagingName, fileNameForZip);
+			if result or not FileExists (fileNameForZip) then exit;
+			backupName := fileNameForZip + '.' + Copy (GUIDToString (stagingGUID), 2, 36) + '.old';
+			if not RenameFile (fileNameForZip, backupName) then exit;
+			result := RenameFile (stagingName, fileNameForZip);
+			if result then begin
+				if not DeleteFile (backupName) then
+					memoWriteLn (['===> WARNING: the previous zip, moved to ', backupName, ', could not be deleted']);
+			end else
+				RenameFile (backupName, fileNameForZip);
+		end;
 	begin
 		result := false;
 		zip := TZipper.Create;
 		zip.BufferSize := 1 * MB;
 		zip.InMemSize := 16 * MB;
+{$IFDEF LAZARUS_GUI}
 		zip.OnProgress := @KinFertForm.ZipProgressHandler;
+{$ENDIF}
  		zip.UseLanguageEncoding := true;
 		filenameToZipWithPath := filenameWithPath;
 		try
 			try
 				fileNameForZip := ExtractFileNameWithoutExt (filenameWithPath) + '.zip';
 				fileNameForZip := filenameWithPath + '.zip';
-				DeleteFile(fileNameForZip);
-				zip.FileName := fileNameForZip;
+				CreateGUID (stagingGUID);
+				stagingName := fileNameForZip + '.' + Copy (GUIDToString (stagingGUID), 2, 36) + '.tmp';
+				zip.FileName := stagingName;
 				fileNameToZipWithoutPath := ExtractFileName(filenameWithPath);
 				zip.Entries.AddFileEntry(filenameToZipWithPath, fileNameToZipWithoutPath);
 				zip.ZipAllFiles;
@@ -392,16 +571,24 @@ var
 			end;
 		finally
             if (error = '') then begin
-    			result := true;
     			zip.Free;
-    			DeleteFile(filenameWithPath);
+				if installZip then begin
+					result := true;
+					DeleteFile(filenameWithPath);
+				end else begin
+					result := false;
+					memoWriteLn (['===> ERROR: the zip of ', filenameWithPath, ' could not be given its name (error ',
+							GetLastOSError, '); the file is kept unzipped and any older zip is kept']);
+					removeStaging;
+				end;
             end else begin
-       			result := true;
-                memoWriteLn ([error]);
+       			result := false;
+				removeStaging;
+                memoWriteLn (['===> ERROR: ', filenameWithPath, ' could not be zipped, and is kept unzipped (', error, ')']);
             end;
+			if not result then gOutputFailed := true;
         end;
 	end;
-{$ENDIF}
 
 	procedure stopTime (var tStart: TDateTime; message:string);
 	var
@@ -560,13 +747,19 @@ end;
 	var
 		i: longint = 1;
 	begin
+		{a person with no union has no partner}
+		if (pRelative = nil) or (pRelative^.nUnions <= 0) then begin
+			findPartner := nil;
+			rank := 0;
+			exit;
+		end;
 		if firstUnion then begin
 			findPartner := getPartner (pRelative, 1);
 			rank := 1;
 		end else begin
 		// last partner
 			findPartner := nil;
-			while (i < kMaxNbUnion) and (getPartner (pRelative, i + 1) <> nil) do
+			while (i < min (kMaxNbUnion, pRelative^.nUnions)) and (getPartner (pRelative, i + 1) <> nil) do
 				i := i + 1;
 			if (i >= 1) then
 				findPartner := getPartner (pRelative, i);
@@ -690,8 +883,6 @@ end;
 		if not RP.wkey then
 			exit;
 		mess := 'nKey' + tab;
-		if RP.wKeyBootstrap then
-			mess := mess + 'indBootStrap' + tab;
 		if RP.wKeyAgeUnion then begin
 			mess := mess + 'indAgeUnion' + tab;
 			mess := mess + 'valAgeUnion' + tab;
@@ -722,7 +913,7 @@ end;
 		end;
 		// strip last tab
 		Mess := Copy(Mess, 1, length(Mess)-1);
-		aWriteLn(gOutFileIndivKeys, [Mess]);
+		aWriteLn(gOutFileIndivKeys, [Mess], true);
 	end;
 	
 	procedure writeKeys;
@@ -732,8 +923,6 @@ end;
 		if not RP.wkey then exit;
 		RP.key := RP.key + 1;
 		mess := IntToStr(RP.key) + tab;
-		if RP.wKeyBootstrap then
-			mess := mess + IntToStr(RP.indBootstrap) + tab;
 		if RP.wKeyAgeUnion then begin
 			mess := mess + IntToStr(RP.indAgeUnion) + tab;
 			mess := mess + FloatToStr(RP.valAgeUnion) + tab;
@@ -764,20 +953,18 @@ end;
 		end;
 		// strip last tab
 		Mess := Copy(Mess, 1, length(Mess)-1);
-		aWriteLn(gOutFileIndivKeys, [Mess]);
+		aWriteLn(gOutFileIndivKeys, [Mess], true);
 	end;
 	
-	function openFileKeys (oneFile: boolean; bootstrap_ind: longint = 0): boolean;
+	function openFileKeys: boolean;
 	var
 		needsKeys: boolean = FALSE;
 		stepsKeys: boolean = FALSE;
-		bootStrapping: boolean;
 		fileName: string;
 	begin
 		openFileKeys := FALSE;
 		
 		needsKeys := g_GENPARAM.OUTPUT_INDIVIDUAL_FERTILITY_INFO.value or g_GENPARAM.OUTPUT_INDIVIDUAL_KINSHIP_INFO.value;
-		bootStrapping := (g_GENPARAM.RUNTIME[gBootstrap_nRuns].value > 1);
 		RP.wKeyAgeUnion := ( g_GENPARAM.RUNTIME[nStepsUnion_mean].value > 1 );
 		RP.wKeyCelibacy := ( g_GENPARAM.RUNTIME[nStepsUnion_prop].value > 1 );
 		RP.wKeyStdCel := ( g_GENPARAM.RUNTIME[nStepsUnion_Dev].value > 1 );
@@ -785,7 +972,6 @@ end;
 		RP.wKeyFertControl := ( g_GENPARAM.RUNTIME[nStepsContrFert].value > 1 );
 		RP.wKeyFertSeparation := ( g_GENPARAM.RUNTIME[nStepsSeparation].value > 1 );
 		RP.wKeyFertContrUseAfterUnion := ( g_GENPARAM.RUNTIME[nStepsContrUseAfterUnion].value > 1 );
-		RP.wKeyBootstrap := oneFile and bootStrapping;
 
 		stepsKeys := 	RP.wKeyAgeUnion or RP.wKeyCelibacy or RP.wKeyStdCel or RP.wKeyFertAmeno or
 						RP.wKeyFertControl or RP.wKeyFertSeparation or RP.wKeyFertContrUseAfterUnion;
@@ -804,34 +990,23 @@ end;
 			stepsKeys := False;
 		end;
 			
-		RP.wkey := needsKeys and (stepsKeys or RP.wKeyBootstrap);
+		RP.wkey := needsKeys and stepsKeys;
 		
 		if RP.wkey then begin
-			fileName := stringConcatenate_sep (g_FileName.value, 'KEYS', '_');
-			if bootStrapping then begin
-				if oneFile then begin
-					if (bootstrap_ind > 0) then exit;
-				end else begin
-					if (bootstrap_ind = 0) then exit;
-					fileName := stringConcatenate_sep (fileName, intToStr(bootstrap_ind), '_');
-				end;
-			end else begin
-			if (bootstrap_ind > 0) then exit;
-			end;
-			fileName := fileName + '.txt';
+			fileName := stringConcatenate_sep (g_FileName.value, 'KEYS', '_') + '.txt';
 			if not openFileOut (fileName, 'gOUTFILEINDIVKEYS', gOutFileIndivKeys, kAsyncFalse) then begin
+				RP.wkey := false;
 				exit;
 			end;
 			RP.key := 0;
 			writeKeysHeader;
 		end;
-		if (bootstrap_ind > 0) then RP.indBootstrap := bootstrap_ind;
 		openFileKeys := TRUE;
 	end;
 	
-	procedure closeFileKeys (doIt: boolean);
+	procedure closeFileKeys;
 	begin
-		if doIt and RP.wkey then gOutFileIndivKeys.Destroy;
+		if RP.wkey then gOutFileIndivKeys.Destroy;
 	end;
 	
 	function openFileRead ( s: ansistring; name: string; out f: TFileType ): boolean;
@@ -866,7 +1041,7 @@ end;
 			openFileWriteConfig := true;
 	end;
 	
-	function initAggrKinshipFile (s: string; checkFileExists: boolean; bootstrap_ind: longint): boolean;
+	function initAggrKinshipFile (s: string; checkFileExists: boolean): boolean;
 	var
 		res: longint;
 	begin
@@ -875,8 +1050,6 @@ end;
 		res := 0;
 
 		s := stringConcatenate_sep (s, 'SIM', '_');
-		if ( g_GENPARAM.RUNTIME[gBootstrap_nRuns].value > 1 ) then
-			s := stringConcatenate_sep (s, IntToStr (bootstrap_ind), '_');
 		s := concat(s, '.TXT');
 		
 		if openFileOut(s, 'gOUTFILEKIN', gOutFileKin, kAsyncFalse) then begin
@@ -894,8 +1067,10 @@ end;
 		end;
 
 		result := openFileOutWithPath (gPathToResult + sFichOut, name, outFile, aSync, mode);
-		if result and (name = 'gDEBUGFILE') then
+		if result and (name = 'gDEBUGFILE') and (not gCriticalSectionReady) then begin
 			InitCriticalSection(g_CriticalSection);
+			gCriticalSectionReady := true;
+		end;
 	end;
 	
 	function openFileOutWithPath(sFichOut: string; name: string; out outFile: TFileType; aSync: boolean = true; mode: fileModes = f_rewrite): boolean;
@@ -906,7 +1081,13 @@ end;
 		outFile := TFileType.Create (sFichOut, res, name, mode);
 		if ( res = 0 ) then
 		begin
+{$IFDEF LAZARUS_GUI}
 			outFile.aSync := aSync;
+{$ELSE}
+			{kinfertcli has no main window to write through: every file stays open, and the threads
+			 write to it directly, one at a time (cWrite, cWriteLn)}
+			outFile.aSync := false;
+{$ENDIF}
 			result := true;
 			if aSync and g_GENPARAM.MULTITHREADING.value then
 				// we close the file but don't dispose of the file object
@@ -921,17 +1102,11 @@ end;
 		writeAndWaitConst(['===> ERROR: Error, problem writing to: ' + sFichOut]);
 	end;
 	
-	function initSpecificFileOut(sFichOut: string; bootstrap_ind: longint): boolean;
-	var
-		sEnd: string;
-
+	function initSpecificFileOut(sFichOut: string): boolean;
+	const
+		sEnd = '.txt';
 	begin
 		result := false;
-
-		if ( g_GENPARAM.RUNTIME[gBootstrap_nRuns].value > 1 ) then
-			sEnd := '_' + IntToStr (bootstrap_ind) + '.txt'
-		else
-			sEnd := '.txt';
 
 		if g_GENPARAM.outputs_opt[cmd_outputtomainfile].value then begin
 			if ( not openFileOut(sFichOut + '_FERT' + sEnd, 'gMAINOUTFILE', gMainOutFile, kAsyncFalse) ) then
@@ -957,7 +1132,9 @@ end;
 		end;
 	begin
 {$I-}
+{$IFDEF LAZARUS_GUI}
 		if (not Application.Terminated) then
+{$ENDIF}
 		begin
 			destroyIt (gOutFileKin);
 			destroyIt (gOutFileIndivFec);
@@ -968,19 +1145,51 @@ end;
 			destroyIt (gOutFileFec);
 			destroyIt (gOutFileAgeMat);
 			if gRunFromIDE then begin
-				DoneCriticalSection(g_CriticalSection);
 				destroyIt (gDebugFile);
 				destroyIt (gDebugFertFile);
+				if gCriticalSectionReady then begin
+					gCriticalSectionReady := false;
+					DoneCriticalSection(g_CriticalSection);
+				end;
 			end;
 			//gFiles.Destroy;
 			//gFiles := nil;
 		end;
+		InterLockedExchange (gCloseFilesPending, 0);	{the run thread may go on with the next file of a list}
 {$I+}
 	end;
 
 	procedure AsyncCloseFiles;
 	begin
+{$IFDEF LAZARUS_GUI}
+		InterLockedExchange (gCloseFilesPending, 1);
 		Application.QueueAsyncCall(@KinFertForm.myCloseFiles, {%H-}PtrInt(nil));
+{$ELSE}
+		closeAllFiles;	{no event loop to queue it on}
+{$ENDIF}
+	end;
+
+	procedure waitForQueuedClose;
+	{(30 November 2026). AsyncCloseFiles hands closeAllFiles to the main thread, behind the
+	 writes already queued, and returns at once. In a list of settings files the run thread went
+	 on with the next file, which opened its debug files and initialised g_CriticalSection again,
+	 before the main thread had run the close of the previous file. The late close then closed the
+	 debug files of the new run and destroyed the critical section; the close at the end of that
+	 run destroyed it a second time, which stopped the program on macOS with an exception in
+	 DoneCriticalSection (seen at the end of the fifth run of COLLECTION_KDS_TFR5to1). The run
+	 thread now waits, before each file, until the close queued by the previous one has run.}
+	const
+		kMaxWait = 6000;	{times 10 ms: one minute}
+	var
+		i: longint;
+	begin
+		i := 0;
+		while (InterLockedCompareExchange (gCloseFilesPending, 0, 0) <> 0) and (i < kMaxWait) do begin
+			Sleep (10);
+			Inc (i);
+		end;
+		if i >= kMaxWait then
+			memoWriteLn (['===> The files of the previous run were still open after one minute; the run goes on']);
 	end;
 
 	procedure writeDebugOld (const Args: Array of const);
@@ -1018,13 +1227,15 @@ end;
 	 The readLn branch is gone. It was compiled only without LAZARUS_GUI, and a build without
 	 the GUI would block on a terminal that is not there.}
 	begin
-		memoWriteLn([s]);
-		if gRunFromIDE then
-			if gDebugFile <> nil then begin
-				EnterCriticalSection (g_CriticalSection);
-				bWriteLn (gDebugFile, [s]);
-				LeaveCriticalSection (g_CriticalSection);
-			end;
+		if messageShown (s) then begin
+			memoWriteLnNoLimit (s);
+			if gRunFromIDE then
+				if gDebugFile <> nil then begin
+					EnterCriticalSection (g_CriticalSection);
+					bWriteLn (gDebugFile, [s]);
+					LeaveCriticalSection (g_CriticalSection);
+				end;
+		end;
 		gDebugError := TRUE;
 		if (gProblemReporter <> nil) then
 			gProblemReporter (s);
@@ -1079,24 +1290,42 @@ end;
 	begin
 		if (outFile = nil) or (not outFile.fileOpenToWrite) then exit;
 		if s <> '' then outFile.writtenTo := true;
+{$IFDEF LAZARUS_GUI}
 		if g_GENPARAM.MULTITHREADING.value and outFile.aSync then begin
 			KinFertForm.myWrite (outFile, s)
 		end else
 		{$I-}
 			write (outFile.fileHandle, s);
 		{$I+}
+{$ELSE}
+		EnterCriticalSection (gConsoleCriticalSection);
+		{$I-}
+		write (outFile.fileHandle, s);
+		{$I+}
+		LeaveCriticalSection (gConsoleCriticalSection);
+{$ENDIF}
+
 	end;
 	
 	procedure cWriteLn (outFile: TFileType; s: string = '');
 	begin
 		if (outFile = nil) or (not outFile.fileOpenToWrite) then exit;
 		if s <> '' then outFile.writtenTo := true;
+{$IFDEF LAZARUS_GUI}
 		if g_GENPARAM.MULTITHREADING.value and outFile.aSync then begin
 			KinFertForm.myWriteLn (outFile, s)
 		end else
 		{$I-}
 			writeLn (outFile.fileHandle, s);
 		{$I+}
+{$ELSE}
+		EnterCriticalSection (gConsoleCriticalSection);
+		{$I-}
+		writeLn (outFile.fileHandle, s);
+		{$I+}
+		LeaveCriticalSection (gConsoleCriticalSection);
+{$ENDIF}
+
 	end;
 	
 	procedure bWrite (outFile: TFileType; const Args: Array of const; minFloatDigitsInFile: longint = 5);
@@ -1252,15 +1481,222 @@ end;
 	begin
 		s := cStringOf(Args);
 		if s = '' then
-			s := 'Error, halting the program'
-		else
-			s := 'Error, halting the program: ' + s;
-{$IFDEF LAZARUS_GUI}
-		memoWriteLn([s]);
-{$ELSE}
+			s := 'an error from which the run cannot continue';
+{$IFNDEF LAZARUS_GUI}
 		writeAndWait (s);
 {$ENDIF}
-		halt;
+		raise EKinFertStop.Create (s);
+	end;
+
+	{The log. In KinFert it goes to the memo of the main window. In kinfertcli it goes to the
+	 terminal and, when kinfertcli was given -log, to that file too; the worker threads of a
+	 multithreaded run write it one line at a time.}
+{$IFNDEF LAZARUS_GUI}
+	{THE MAIN STEPS ON THE TERMINAL. With kinfertcli -q the log is not written to the terminal, but a
+	 few of its lines are, shortened and with the time: the file started, the start-up of the regimes
+	 and each cohort whose ratios have been adjusted, the fertility part, the pool of women, the
+	 simulation of the trees (with its progress at most once a minute), the zipping, the verification
+	 and the end. The lines are recognised by their beginning, so a message reworded elsewhere is
+	 simply no longer shown here.}
+	var
+		gLastProgressStep: TDateTime = 0;
+
+	function textAfter (const line, marker: string): string;
+	var
+		p: longint;
+	begin
+		p := Pos (marker, line);
+		if (p = 0) then result := '' else result := Trim (Copy (line, p + length (marker), length (line)));
+	end;
+
+	procedure writeStep (const s: string);
+	begin
+		writeLn (FormatDateTime ('hh:nn:ss', Now), '  ', s);
+		flush (output);
+	end;
+
+	procedure stepOfLine (const line: string);
+	var
+		t: string;
+	begin
+		if (Pos ('Running: ', line) = 1) then
+			writeStep ('Run of ' + textAfter (line, 'Running: '))
+		else if (Pos ('===> ERROR', line) = 1) then
+			writeStep (line)
+		else if (Pos ('Demographic regimes init...', line) = 1) then
+			writeStep ('Demographic regimes: start-up, with the searches for the targets...')
+		else if (Pos ('Demographic regimes init ended', line) = 1) then
+			writeStep ('Demographic regimes: ready')
+		else if (Pos ('Demographic regimes: ', line) = 1) then
+			writeStep (line)
+		else if (Pos ('PPR adjustment, cohort ', line) = 1) then begin
+			t := textAfter (line, 'PPR adjustment, cohort ');
+			if (Pos (':', t) > 0) then t := Copy (t, 1, Pos (':', t) - 1);
+			writeStep ('   PPR target, cohort ' + t + ': done')
+		end else if (Pos ('General fertility', line) = 1) then
+			writeStep ('Fertility of the cohort simulated...')
+		else if (Pos ('Number of women simulated in that step: ', line) = 1) then
+			writeStep ('   fertility done, ' + textAfter (line, 'step: ') + ' women')
+		else if (Pos ('Init cohort of women possible mothers', line) > 0) then
+			writeStep ('Pool of women: building...')
+		else if (Pos ('Memory, the pool of women and its indices built: ', line) = 1) then
+			writeStep ('Pool of women: built, ' + textAfter (line, 'built: '))
+		else if (Pos (' threads used, each with: ', line) > 0) then
+			writeStep ('Kinship: simulating the trees, ' + line)
+		else if (Pos ('trees per second)', line) > 0) then begin
+			if (Now - gLastProgressStep > 1 / (24 * 60)) then begin
+				gLastProgressStep := Now;
+				writeStep ('   ' + line);
+			end;
+		end else if (Pos ('simulateKinship in total lasted: ', line) > 0) then
+			writeStep ('Kinship: done in ' + textAfter (line, 'lasted: '))
+		else if (Pos ('zipping genealogies file...', line) = 1) then
+			writeStep ('Zipping the genealogy file...')
+		else if (Pos (' checks ran, ', line) > 0) then
+			writeStep ('Verification: ' + line)
+		else if (Pos ('Total main computation lasted: ', line) > 0) then
+			writeStep ('Run done in ' + textAfter (line, 'lasted: '))
+		else if (Pos ('Finished: ', line) = 1) then
+			writeStep ('Finished')
+		else if (Pos ('Stopped: ', line) = 1) then
+			writeStep ('STOPPED');
+	end;
+
+	procedure consoleStep (const s: string);
+	begin
+		if gConsoleSilent or not gConsoleQuiet then exit;
+		EnterCriticalSection (gConsoleCriticalSection);
+		writeStep (s);
+		LeaveCriticalSection (gConsoleCriticalSection);
+	end;
+
+	procedure consoleWrite (const s: string; newLine: boolean);
+	begin
+		EnterCriticalSection (gConsoleCriticalSection);
+		if not gConsoleQuiet and not gConsoleSilent then
+			if newLine then writeLn (s) else write (s);
+		gConsoleLine := gConsoleLine + s;
+		if newLine then begin
+			if gConsoleQuiet and not gConsoleSilent then
+				stepOfLine (Trim (gConsoleLine));
+			if (gConsoleRunLog = nil) then gConsoleRunLog := TStringList.Create;
+			gConsoleRunLog.Add (gConsoleLine);
+			gConsoleLine := '';
+		end;
+		LeaveCriticalSection (gConsoleCriticalSection);
+	end;
+{$ENDIF}
+
+	{THE LIMIT ON REPEATED ERROR MESSAGES. A message reached once per woman, per month or per
+	 child can write millions of lines: a run with a cohort file did, in November 2026, and the
+	 log window spent hours on them. Each error or warning (a line that starts with ===>, and
+	 every message given to writeAndWait) is written at most kMessageRepeatsShown times. Two
+	 messages count as the same when they differ only in their numbers. At the limit one line
+	 says that the further ones are counted, and messageLimitReport, at the end of the run,
+	 gives the number of each, with the first one in full. The checks of Verification have
+	 their own limit: their first failure only, the rest counted in verification.txt.}
+	const
+		kMessageRepeatsShown = 20;
+		kMessageKeys = 500;	{beyond that many different messages, they are all written}
+		kMessageKeyLength = 160;
+	var
+		gMessageLimitLock: TRTLCriticalSection;
+		gMessageKey: array [0 .. kMessageKeys - 1] of string;
+		gMessageFirst: array [0 .. kMessageKeys - 1] of string;
+		gMessageCount: array [0 .. kMessageKeys - 1] of int64;
+		gMessageKeysUsed: longint = 0;
+
+	procedure memoWriteLnNoLimit (const s: string);
+	begin
+{$IFDEF LAZARUS_GUI}
+		KinFertForm.doMemoWriteLn(s);
+{$ELSE}
+		consoleWrite (s, true);
+{$ENDIF}
+	end;
+
+	function messageKey (const s: string): string;
+	{the message with every run of digits replaced by one #}
+	var
+		i: longint;
+		inDigits: boolean;
+	begin
+		result := '';
+		inDigits := false;
+		for i := 1 to length (s) do begin
+			if s[i] in ['0'..'9'] then begin
+				if not inDigits then result := result + '#';
+				inDigits := true;
+			end else begin
+				result := result + s[i];
+				inDigits := false;
+			end;
+			if length (result) >= kMessageKeyLength then break;
+		end;
+	end;
+
+	function messageShown (const s: string): boolean;
+	var
+		key: string;
+		ind: longint;
+		atLimit: boolean;
+	begin
+		result := true;
+		atLimit := false;
+		key := messageKey (s);
+		EnterCriticalSection (gMessageLimitLock);
+		ind := 0;
+		while (ind < gMessageKeysUsed) and (gMessageKey [ind] <> key) do
+			Inc (ind);
+		if (ind = gMessageKeysUsed) then begin
+			if (gMessageKeysUsed < kMessageKeys) then begin
+				gMessageKey [ind] := key;
+				gMessageFirst [ind] := s;
+				gMessageCount [ind] := 0;
+				Inc (gMessageKeysUsed);
+			end else
+				ind := -1;
+		end;
+		if (ind >= 0) then begin
+			Inc (gMessageCount [ind]);
+			result := (gMessageCount [ind] <= kMessageRepeatsShown);
+			atLimit := (gMessageCount [ind] = kMessageRepeatsShown + 1);
+		end;
+		LeaveCriticalSection (gMessageLimitLock);
+		if atLimit then
+			memoWriteLnNoLimit ('===> The message above has now come ' + IntToStr (kMessageRepeatsShown + 1) +
+				' times. The further ones are not written, only counted; their number is given at the end of the run.');
+	end;
+
+	procedure messageLimitReset;
+	begin
+		EnterCriticalSection (gMessageLimitLock);
+		gMessageKeysUsed := 0;
+		LeaveCriticalSection (gMessageLimitLock);
+	end;
+
+	procedure messageLimitReport;
+	var
+		ind, nRepeated: longint;
+		lines: array of string = nil;
+	begin
+		EnterCriticalSection (gMessageLimitLock);
+		nRepeated := 0;
+		for ind := 0 to gMessageKeysUsed - 1 do
+			if (gMessageCount [ind] > kMessageRepeatsShown) then begin
+				setLength (lines, nRepeated + 1);
+				lines [nRepeated] := '   ' + IntToStr (gMessageCount [ind]) + ' times, ' +
+					IntToStr (kMessageRepeatsShown) + ' written. The first: ' + gMessageFirst [ind];
+				Inc (nRepeated);
+			end;
+		gMessageKeysUsed := 0;
+		LeaveCriticalSection (gMessageLimitLock);
+		if (nRepeated = 0) then exit;
+		memoWriteLnNoLimit ('Messages repeated in this run beyond the ' + IntToStr (kMessageRepeatsShown) +
+			' written of each (messages that differ only in their numbers count as one):');
+		for ind := 0 to nRepeated - 1 do
+			memoWriteLnNoLimit (lines [ind]);
+		setLength (lines, 0);
 	end;
 
 	procedure memoWrite (const Args: Array of const);
@@ -1268,25 +1704,57 @@ end;
 {$IFDEF LAZARUS_GUI}
 		KinFertForm.doMemoWrite(cStringOf(Args));
 {$ELSE}
-		write (cStringOf(Args));
+		consoleWrite (cStringOf(Args), false);
 {$ENDIF}
 	end;
 
 	procedure memoWriteLn (const Args: Array of const);
+	var
+		s: string;
 	begin
-{$IFDEF LAZARUS_GUI}
-		KinFertForm.doMemoWriteLn(cStringOf(Args));
-{$ELSE}
-		writeLn (cStringOf(Args));
-{$ENDIF}
+		s := cStringOf(Args);
+		{an error or a warning goes through the limit on repeated messages; the rest of the log does not}
+		if (copy (s, 1, 4) = '===>') and not messageShown (s) then exit;
+		memoWriteLnNoLimit (s);
 	end;
 
 	procedure FlushIO;
 	begin
 {$IFDEF LAZARUS_GUI}
 		KinFertForm.AsyncFlushString;
+{$ELSE}
+		flush (output);
 {$ENDIF}
 	end;
+
+{$IFNDEF LAZARUS_GUI}
+	{the counterpart of the Save log of the main window, which saves the memo: what the run wrote}
+	procedure consoleSaveRunLog (const fileName: string);
+	begin
+		EnterCriticalSection (gConsoleCriticalSection);
+		if (gConsoleLine <> '') then begin
+			if (gConsoleRunLog = nil) then gConsoleRunLog := TStringList.Create;
+			gConsoleRunLog.Add (gConsoleLine);
+			gConsoleLine := '';
+		end;
+		if (gConsoleRunLog <> nil) then
+			try
+				gConsoleRunLog.SaveToFile (fileName);
+			except
+				on E: Exception do
+					writeLn ('===> WARNING: the log could not be saved to ', fileName, ': ', E.Message);
+			end;
+		LeaveCriticalSection (gConsoleCriticalSection);
+	end;
+
+	procedure consoleClearRunLog;
+	begin
+		EnterCriticalSection (gConsoleCriticalSection);
+		if (gConsoleRunLog <> nil) then gConsoleRunLog.Clear;
+		gConsoleLine := '';
+		LeaveCriticalSection (gConsoleCriticalSection);
+	end;
+{$ENDIF}
 
 	function str_float (float: double; minFloatDigitsInFile: longint = 0): string;
 	{Reads the output-format parameters through the accessors in Declarations.pas rather than
@@ -1295,13 +1763,27 @@ end;
 	 checks now fire during initialisation, so a direct dereference here would be an access
 	 violation rather than a message.}
 	begin
-		if outputAgesAsFloat then
+		{always with decimals: the switch of whole-number ages applies to ages only (str_age).
+		 Applied here it truncated the shares of the heirs (0.5 written 0) and the numbers of the
+		 log and of verification.txt.}
 			result := FloatToStrF(	float, ffFixed,
 									outputFloatingPrecision,
 									max (minFloatDigitsInFile, outputFloatingDigits),
 									gFormatSettings)
+	end;
+	
+//   OUTPUT_INDIVIDUAL_AGE_FLOAT applies only to the ages at union and at
+//   the end of each union of the kinship file (str_age). The other ages of the kinship file and all
+//   the ages of the fertility file are always written with decimals. Decide whether OFF should
+//   apply to every age column of both files; if so, write those columns with str_age.
+	function str_age (age: double; minFloatDigitsInFile: longint = 0): string;
+	{Used for the ages at union and at the end of each union of the kinship file. The other ages
+	 of the individual files are written with decimals whatever the switch.}
+	begin
+		if outputAgesAsFloat then
+			result := str_float (age, minFloatDigitsInFile)
 		else
-			result := IntToStr (trunc (float));
+			result := IntToStr (trunc (age));
 	end;
 
 	procedure writeArrayOfDouble (outFile: TFileType; sep: string; const ad: Array of double);
@@ -1335,20 +1817,7 @@ end;
 		writeArrayOfDoubleOffset (outFile, sep, ad, offset);
 		cWriteLn(outFile)
 	end;
-	
-	procedure writeOneArrayOfDouble (fileName: string; const ad: Array of double);
-	var
-		f: TFileType;
-        res: longint;
-	begin
-		if checkDirResult () then begin
-            f := TFileType.Create (gPathToResult + fileName, res, 'NONAME');
-            f.aSync := false;
-			if (res = 0) then writeLnArrayOfDouble (f, tab, ad);
-			f.Destroy;
-		end;
-	end;
-	
+		
 	{ --------------------------------------------------------------------------------
 	  dumpArray
 
@@ -1752,4 +2221,104 @@ end;
 	begin
 		writeResults := g_GENPARAM.outputs_opt [res].value;
 	end;
+
+	function processMemoryMB (out currentMB, peakMB: double): boolean;
+{$IFDEF LINUX}
+	var
+		f: text;
+		line: string;
+
+		{the number of kilobytes on a line such as "VmRSS:	  123456 kB"}
+		function kiloBytes (const s: string): int64;
+		var
+			t: string;
+			code: word;
+		begin
+			t := Trim (Copy (s, Pos (':', s) + 1, length (s)));
+			if Pos (' ', t) > 0 then t := Copy (t, 1, Pos (' ', t) - 1);
+			Val (t, result, code);
+			if code <> 0 then result := 0;
+		end;
+{$ENDIF}
+{$IFDEF DARWIN}
+	var
+		info: TKFMachTaskBasicInfo;
+		count: longword;
+{$ENDIF}
+{$IFDEF WINDOWS}
+	var
+		counters: TKFProcessMemoryCounters;
+{$ENDIF}
+	begin
+		result := false;
+		currentMB := 0;
+		peakMB := 0;
+{$IFDEF LINUX}
+		assign (f, '/proc/self/status');
+		{$I-} reset (f); {$I+}
+		if IOResult <> 0 then exit;
+		while not eof (f) do begin
+			readln (f, line);
+			if Pos ('VmRSS:', line) = 1 then begin
+				currentMB := kiloBytes (line) / 1024;
+				result := true;
+			end else if Pos ('VmHWM:', line) = 1 then
+				peakMB := kiloBytes (line) / 1024;
+		end;
+		close (f);
+{$ENDIF}
+{$IFDEF DARWIN}
+		count := SizeOf (info) div 4;
+		if task_info (mach_task_self_, kMACH_TASK_BASIC_INFO, @info, count) = 0 then begin
+			currentMB := info.resident_size / 1048576;
+			peakMB := info.resident_size_max / 1048576;
+			result := true;
+		end;
+{$ENDIF}
+{$IFDEF WINDOWS}
+		FillChar (counters, SizeOf (counters), 0);
+		counters.cb := SizeOf (counters);
+		if KF_GetProcessMemoryInfo (KF_GetCurrentProcess, counters, SizeOf (counters)) then begin
+			currentMB := counters.WorkingSetSize / 1048576;
+			peakMB := counters.PeakWorkingSetSize / 1048576;
+			result := true;
+		end;
+{$ENDIF}
+	end;
+
+	procedure memoryReport (const stage: string);
+	var
+		currentMB, peakMB: double;
+	begin
+		if processMemoryMB (currentMB, peakMB) then
+			memoWriteLn (['Memory, ', stage, ': ', round (currentMB), ' MB in use, at most ',
+					round (peakMB), ' MB so far'])
+		else
+			memoWriteLn (['Memory, ', stage, ': this system does not say']);
+	end;
+
+	procedure processorReport;
+	{The processors, as NumCPULib counts them at the start of the program (initGeneral): the
+	 physical cores, and the logical processors, which are twice as many on a processor with
+	 hyperthreading (Intel's name; simultaneous multithreading in general, as on AMD processors).
+	 Two threads on the two logical processors of one core share that core, and for this program
+	 they are slower than one thread per core, so multithreading uses one thread per physical core
+	 unless FORCE_NUM_THREADS and MAX_THREADS say otherwise.}
+	begin
+		if (gNumLogicalThreadsForMultiThreading > gNumCoresForMultiThreading) and (gNumCoresForMultiThreading > 0) then
+			memoWriteLn (['Processors: ', gNumCoresForMultiThreading, ' physical cores, ', gNumLogicalThreadsForMultiThreading,
+					' logical processors (hyperthreading). Multithreading uses one thread per physical core: ',
+					gMaxThreads, ' threads'])
+		else
+			memoWriteLn (['Processors: ', gNumCoresForMultiThreading, ' physical cores, ', gNumLogicalThreadsForMultiThreading,
+					' logical processors. Multithreading uses ', gMaxThreads, ' threads']);
+	end;
+initialization
+{$PUSH}{$HINTS OFF}	{InitCriticalSection takes the variable as var: it is initialised there}
+	InitCriticalSection (gConsoleCriticalSection);
+	InitCriticalSection (gMessageLimitLock);
+{$POP}
+finalization
+	DoneCriticalSection (gMessageLimitLock);
+	DoneCriticalSection (gConsoleCriticalSection);
 end.

@@ -1,0 +1,43 @@
+! KinFert, DemoKin and Socsim compared on the close kin, in a stable population (30 November 2026)
+! Demographic regime: cohort 2000, interpolated between the rows 1998 and 2008 of cohort values.txt, the regimes of the Spain, Sweden and Akan runs.
+! No cohort file: every generation of the kin lives under this one regime (a stable population).
+! No inheritance. DEMOKIN_INPUT and SOCSIM_INPUT write the rates of the run and an R script for each model.
+FERTILITY=ON
+FILENAME=KDS_2000
+! >>> Claude 2026-12-01 start
+! No OUTPUT_DIRECTORY: the results go to the folder of this file (KDS_2000_results).
+! <<< Claude 2026-12-01 end
+FIRST_COHORT=2000
+LAST_COHORT=2000
+MULTITHREADING=ON
+NEGO=21000
+LIFE_EXPECTANCY_AT_BIRTH_WOMEN=89.94
+LIFE_EXPECTANCY_AT_BIRTH_MEN=88.13
+EVER_INUNION_PROP=0.894
+MEAN_AGE_UNION=27.67
+EVER_INUNION_PROP_MEN=0.894
+MEAN_AGE_UNION_MEN=28.7768
+SEPARATION=0.336
+REPARTNERING_MEN=0.784
+REPARTNERING_WOMEN=0.76
+REPARTNERING_WIDOWHOOD_MEN=0.612
+REPARTNERING_WIDOWHOOD_WOMEN=0.544
+CONTRACEP_TIME_AFTER_FIRST_UNION=2.79
+PROP_CONTRACEP_AFTER_FIRST_UNION=0.581
+OUTPUT_INDIVIDUAL_KINSHIP_INFO=ON
+OUTPUT_INDIVIDUAL_FERTILITY_INFO=ON
+OUTPUT_KINTYPES=ego,partner,child,grand child,father,mother,grand father,grand mother,sibling,niece-nephew,aunt-uncle,first cousin
+OUTPUT_FIELDS=Year birth,Year birth float,Year death float,Number children,Birth order,age relative ego,age at death,age at union,age end union,cause end union
+INHERITANCE=OFF
+DEMOKIN_INPUT=ON
+SOCSIM_INPUT=ON
+! Parity progression ratios of women in union (targets, PPR_TARGET on by default); -1: the same for the higher parities
+[APRIORI_PPR]
+0	0.8514
+1	0.7016
+2	0.2082
+3	0.22461
+4	0.253829
+5	0.279942
+6	0.287023
+7	-1

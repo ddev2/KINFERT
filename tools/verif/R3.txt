@@ -1,0 +1,15 @@
+! R3, kinship with every kin type and the individual genealogy file (KF-063)
+FILENAME=R3
+FIRST_COHORT=2000
+LAST_COHORT=2000
+NWOMEN=10000
+NEGO=5000
+FERTILITY=ON
+KINSHIP=ON
+EDUCATION=0
+OUTPUT_KINTYPES=ego,partner,child,grand child,father,mother,sibling,niece-nephew,grand father,grand mother,aunt-uncle,first cousin
+OUTPUT_INDIVIDUAL_KINSHIP_INFO=ON
+KINSHIP_INDIV_FORMAT=0
+MULTITHREADING=OFF
+INIT_RANDOM_NUMBERS=ON
+OPTIMAL_TREES=200

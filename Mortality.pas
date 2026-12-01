@@ -12,7 +12,7 @@ uses
 	function realAge (randomGenerator: TRandomNumberGenerator; age: double; midYear: boolean = true): double;
 
 	function calc_ageDeath (randomGenerator: TRandomNumberGenerator;
-                            ageInit: agesLife;
+                            ageInit: double;
 							survival: TabSurvival;
 							sex: Sex): double;
 	procedure calc_survival_men (e0: double; var survival: array of double);
@@ -21,9 +21,13 @@ uses
 	procedure mortality_level (p: pStructDemographicRegimeSettings; e0_women, e0_men: double);
 	function probSurvival (age: longint; gender: Sex; m: MortalitySettings): double;
 	function sexAtBirth (randomGenerator: TRandomNumberGenerator; p: pStructDemographicRegimeSettings; age: longint): Sex;
+	{the mean age at death calc_ageDeath gives a newborn with this survival table, and for a
+	 regime the life expectancy its table gives against the one it was asked for (see the
+	 implementation)}
+	function expectedAgeDeath (const survival: TabSurvival; sex: Sex): double;
+	function tableAndParameterE0 (p: pStructDemographicRegimeSettings; aSex: Sex;
+								out e0Param, e0Table: double): boolean;
 			
-	
-
 implementation
 
 const
@@ -249,6 +253,64 @@ const
 			p^.mortalityInfo.survivalAdult_men[age] := (p^.mortalityInfo.survival_men[age] + p^.mortalityInfo.survival_men[age + 1]) / 2.0;
 	end;
 
+	function expectedAgeDeath (const survival: TabSurvival; sex: Sex): double;
+	{The expectation of the draw of calc_ageDeath for a newborn (ageInit 0), so that the deaths
+	 the run draws can be compared with it. A death at whole age k > 0, of probability
+	 (S[k] - S[k+1]) / S[0], is placed uniformly in the year, so its mean is k + 0.5; the last age
+	 takes the rest, S[kMaxAgeLife] / S[0]. A death in the first year is drawn as u^(1/k) with
+	 k = a0 / (1 - a0), whose mean is a0, the same a0 calc_ageDeath computes from q0.}
+	var
+		age: longint;
+		s0, q0, a0, total: double;
+	begin
+		result := 0.0;
+		if (Length (survival) < kMaxAgeLife + 1) or (survival[0] <= 0.0) then exit;
+		s0 := survival[0];
+		q0 := 1.0 - survival[1] / s0;
+		if q0 >= 0.1 then begin
+			if sex = woman then a0 := 0.35 else a0 := 0.33;
+		end else begin
+			if sex = woman then a0 := 0.05 + 3.0 * q0 else a0 := 0.0425 + 2.875 * q0;
+		end;
+		total := (s0 - survival[1]) * a0;
+		for age := 1 to kMaxAgeLife - 1 do
+			total := total + (survival[age] - survival[age + 1]) * (age + 0.5);
+		total := total + survival[kMaxAgeLife] * (kMaxAgeLife + 0.5);
+		result := total / s0;
+	end;
+
+	function tableAndParameterE0 (p: pStructDemographicRegimeSettings; aSex: Sex;
+								out e0Param, e0Table: double): boolean;
+	{The life expectancy of the survival table of a regime, e0Table, against the parameter it was
+	 built from, e0Param. False when the table was not built from the parameter: a parameter
+	 outside the model life tables (already reported by chk_mor_e0OutOfRange), or a table given in
+	 a settings file, recognised because it differs from the one the parameter gives.}
+	var
+		table, fresh: TabSurvival;
+		age: longint;
+	begin
+		result := false;
+		e0Table := 0.0;
+		if aSex = woman then begin
+			e0Param := p^.dp[e0_women].value;
+			table := p^.mortalityInfo.survival_women;
+		end else begin
+			e0Param := p^.dp[e0_men].value;
+			table := p^.mortalityInfo.survival_men;
+		end;
+		if (e0Param < lifeTable_e0_min) or (e0Param > lifeTable_e0_max) then exit;
+		if (Length (table) < kMaxAgeLife + 1) then exit;
+		SetLength (fresh, kMaxAgeLife + 1);
+		if aSex = woman then
+			calc_survival_women (e0Param, fresh)
+		else
+			calc_survival_men (e0Param, fresh);
+		for age := 0 to kMaxAgeLife do
+			if abs (fresh[age] - table[age]) > 1e-12 then exit;
+		e0Table := expectedAgeDeath (table, aSex);
+		result := true;
+	end;
+
 	procedure mortality_level (p: pStructDemographicRegimeSettings; e0_women, e0_men: double);
 	begin
 		calc_survival_women(e0_women, p^.mortalityInfo.survival_women);
@@ -268,39 +330,63 @@ const
 			result := age;
 	end;
 
-	{Age at death, drawn from the survival table, for someone alive at ageInit.
+	{
+	Age at death, drawn from the survival table, for someone alive at the exact age ageInit,
+	which need not be a whole number (the age at a union). Every other caller passes 0, a
+	newborn, and for any whole age the result is the one the function always gave, draw for
+	draw.
 
-	Above age 1 the age within the year of death is drawn uniformly, which is a fair
-	approximation. It is not fair in the first year, where deaths concentrate in the
-	first days, so for a death before the first birthday we use the Coale and Demeny
-	approximation of L0, with the values of Andreev and Kingkade, 2015:
-		L0 = a.l0 + (1-a).l1
-		a = 0.35 for women and 0.33 for men, when q0 >= 0.1
-		a = 0.05 + 3 * q0 for women and 0.0425 + 2.875 * q0 for men, when q0 < 0.1
-	where a is the mean number of years lived in the interval by those who die in it,
-	against 0.5 under the uniform assumption.
+	Survival at ageInit is interpolated linearly between the two whole ages around it, which
+	is the uniform spread of deaths within the year used below. The year of death is drawn
+	from there. Then the age within that year:
+	-	in the year of the union, for a fractional ageInit: uniformly in the part of the year
+		left after ageInit, so no death falls before the union;
+	-	in the first year of life: the Coale and Demeny approximation of L0, with the values of
+		Andreev and Kingkade, 2015, because deaths concentrate in the first days:
+			L0 = a.l0 + (1-a).l1
+			a = 0.35 for women and 0.33 for men, when q0 >= 0.1
+			a = 0.05 + 3 * q0 for women and 0.0425 + 2.875 * q0 for men, when q0 < 0.1
+		where a is the mean number of years lived in the interval by those who die in it,
+		against 0.5 under the uniform assumption. The age is drawn from F(t) = t^k on (0,1),
+		with k = a / (1 - a), whose mean is exactly a. As q0 falls, a falls and the draw
+		concentrates on the first days. An alternative would be a continuous formula such as
+		Bourgeois Pichat or Heligman/Pollard/Rodgers, but neither carries a free parameter
+		that reproduces a;
+	-	in any other year: uniformly within the year.
 
-	The age within the first year is drawn from F(t) = t^k on (0,1), with k = a / (1 - a),
-	whose mean is exactly a. As q0 falls, a falls and the draw concentrates on the first
-	days. An alternative would be a continuous formula such as Bourgeois Pichat or
-	Heligman/Pollard/Rodgers, but neither carries a free parameter that reproduces a.
+	A fractional age below 1 is taken as 0: the formula of the first year does not condition
+	on part of that year having been lived, and no caller needs it.
 
-	Either branch consumes one random draw after the search for the year of death, so
-	the length of the random sequence is the same as before the correction was added.}
+	Each branch consumes one random draw after the one for the year of death, so the length of
+	the random sequence does not depend on the branch.}
 	function calc_ageDeath (randomGenerator: TRandomNumberGenerator;
-                            ageInit: agesLife;
+                            ageInit: double;
 							survival: TabSurvival;
 							sex: Sex): double;
 		var
-			dummy, a, q0, k: double;
-			age: agesLife;
+			dummy, sx, a, q0, k: double;
+			age, ageStart: agesLife;
 	begin
-		age := ageInit;
-		dummy := randomGenerator.alea0 * survival[age];
+		if ageInit < 1.0 then
+			ageInit := 0.0;
+		if ageInit >= kMaxAgeLife then
+			ageStart := kMaxAgeLife
+		else
+			ageStart := trunc (ageInit);
+		{survival at the exact age; for a whole age, the value of the table}
+		if ageStart < kMaxAgeLife then
+			sx := survival[ageStart] - (ageInit - ageStart) * (survival[ageStart] - survival[ageStart + 1])
+		else
+			sx := survival[ageStart];
+		age := ageStart;
+		dummy := randomGenerator.alea0 * sx;
 		while (age < kMaxAgeLife) and (dummy < survival[age + 1]) do begin
 			Inc ( age );
 		end;
-		if age > 0 then
+		if (age = ageStart) and (ageInit > ageStart) then
+			{death in the year already begun: after ageInit}
+			calc_ageDeath := ageInit + max (0.0, ageStart + 1 - ageInit) * randomGenerator.alea (0, 0.9999999999)
+		else if age > 0 then
 			calc_ageDeath := age + randomGenerator.alea (0, 0.9999999999)
 		else begin
 			if (Length (survival) < 2) or (survival[0] <= 0.0) then
