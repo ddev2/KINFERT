@@ -374,6 +374,9 @@ const
 	kMaxNbChildrenCalc = 15;
 
 	kMaxNbUnion = 30;
+// >>> Claude 2026-12-03 start  KF-270 a warning above 15 unions, an error above kMaxNbUnion
+	kWarnNbUnion = 15;	{a person with more unions than this is named in a warning; more than kMaxNbUnion is an error}
+// <<< Claude 2026-12-03 end
 	
 	kMax_param_TotalFertAgeUnion = 10;
 	
@@ -2670,11 +2673,21 @@ procedure GenericName.copyMeTo (var toObj: GenericName);
 			lastAgeUnion := ageCurrUnion;
 			lastAgeEndUnion := ageCurrEndUnion;
 		end;
-		if nbUnions > 10 then
+// >>> Claude 2026-12-03 start  KF-270 more than 10 unions was an error: it is a warning above kWarnNbUnion (15), an
+// error only above kMaxNbUnion (30), the size of the tables that count unions
+//		if nbUnions > 10 then
+//		begin
+//			result := false;
+//			writeAndWait ('ERROR ==> Case of more than 10 unions: ' + IntToStr (nbUnions));
+//		end;
+		if nbUnions > kMaxNbUnion then
 		begin
 			result := false;
-			writeAndWait ('ERROR ==> Case of more than 10 unions: ' + IntToStr (nbUnions));
-		end;
+			writeAndWait ('ERROR ==> Case of more than ' + IntToStr (kMaxNbUnion) + ' unions: ' + IntToStr (nbUnions));
+		end
+		else if nbUnions > kWarnNbUnion then
+			memoWriteLn (['===> WARNING: a person with ', nbUnions, ' unions (more than ', kWarnNbUnion, ')']);
+// <<< Claude 2026-12-03 end
 	end;
 	
 	constructor TUnionTable.Create();

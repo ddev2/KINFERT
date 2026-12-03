@@ -139,12 +139,27 @@ begin
 			result := false;
 			break;
 		end;
-		if pChild^.motherUnionNumber > 10 then begin
-			writeAndWait ('ERROR ==> Too much mothers in checkChildrenList: ' + IntToStr (pChild^.motherUnionNumber));
+// >>> Claude 2026-12-03 start  KF-270 a child of a union after the 10th was an error, and stopped the count of the
+// children below: an error above kMaxNbUnion (30), a warning above kWarnNbUnion (15)
+//		if pChild^.motherUnionNumber > 10 then begin
+//			writeAndWait ('ERROR ==> Too much mothers in checkChildrenList: ' + IntToStr (pChild^.motherUnionNumber));
+//			result := false;
+//			break;
+//		end;
+		if pChild^.motherUnionNumber > kMaxNbUnion then begin
+			writeAndWait ('ERROR ==> Child of union ' + IntToStr (pChild^.motherUnionNumber) +
+					' in checkChildrenList, more than ' + IntToStr (kMaxNbUnion));
 			result := false;
 			break;
-		end;
-		if pChild^.birthOrder > 35 then begin
+		end
+		else if pChild^.motherUnionNumber > kWarnNbUnion then
+			memoWriteLn (['===> WARNING: checkChildrenList: a child of union ', pChild^.motherUnionNumber,
+					' (more than ', kWarnNbUnion, ')']);
+// <<< Claude 2026-12-03 end
+// >>> Claude 2026-12-03 start  KF-270 birth order: the largest possible number of children, not 35
+//		if pChild^.birthOrder > 35 then begin
+		if pChild^.birthOrder > kMaxNbChildren then begin
+// <<< Claude 2026-12-03 end
 			writeAndWait ('ERROR ==> Too much children in checkChildrenList: ' + IntToStr (pChild^.birthOrder));
 			result := false;
 			break;

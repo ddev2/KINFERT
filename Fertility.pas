@@ -635,8 +635,12 @@ const
 		for i := 0 to kMaxDistribFecundability do
 			gDistrib_fecundability [i] := gDistrib_fecundability [i] / tot;
 		
-		if gRunFromIDE then
-			dumpArray ('gDistrib_fecundability_beta', gDistrib_fecundability);
+// >>> Claude 2026-12-03 start  KF-271 the dump is written at start-up, before any settings file is read,
+// so it went to a folder KINFERT_results beside the results; the same distribution is written by
+// reportFecundabilityCheck in the folder of each run (fecundability_theoretical.txt)
+//		if gRunFromIDE then
+//			dumpArray ('gDistrib_fecundability_beta', gDistrib_fecundability);
+// <<< Claude 2026-12-03 end
 
 		// cumulative function
 		for i := 1 to kMaxDistribFecundability do

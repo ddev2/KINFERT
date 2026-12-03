@@ -2931,19 +2931,23 @@ type
 		end;
 
 	const
-		{a man: the men of his lineage, from the nearest; then its women; then his mother's
-		 brothers. His own children are never heirs}
+// >>> Claude 2026-12-03 start  KF-264 FIX (order of a man's Akan heirs after Fortes 1950)
+		{a man: his uterine brothers, his sisters' sons, then his uterine sisters (Fortes 1950, p. 261:
+		 a sister now comes before a mother's sister's son; Ellis 1887, p. 298); the rest of the order is
+		 assumed: the men of the lineage, then its women, then his mother's brothers. His own children are
+		 never heirs}
 		kAkanOrderOfMan: array [1..9] of AkanCategory = (
 			(kind: ak_uterineSiblings; sexHeir: man),			{uterine brothers}
 			(kind: ak_uterineSistersChildren; sexHeir: man),	{sons of uterine sisters}
-			(kind: ak_mothersSistersChildren; sexHeir: man),	{sons of the mother's uterine sisters}
 			(kind: ak_uterineSiblings; sexHeir: woman),			{uterine sisters}
+			(kind: ak_mothersSistersChildren; sexHeir: man),	{sons of the mother's uterine sisters}
 			(kind: ak_uterineSistersChildren; sexHeir: woman),	{daughters of uterine sisters}
 			(kind: ak_mother; sexHeir: woman),					{the mother}
 			(kind: ak_mothersUterineSiblings; sexHeir: woman),	{the mother's uterine sisters}
 			(kind: ak_mothersSistersChildren; sexHeir: woman),	{daughters of the mother's uterine sisters}
 			(kind: ak_mothersUterineSiblings; sexHeir: man)		{the mother's uterine brothers}
 		);
+// <<< Claude 2026-12-03 end
 		{a woman: her daughters and the women of her lineage, from the nearest; then its men, her
 		 own sons first}
 		kAkanOrderOfWoman: array [1..13] of AkanCategory = (

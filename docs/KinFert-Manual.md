@@ -33,14 +33,9 @@
 12. [Tutorial: a first simulation](#12-tutorial-a-first-simulation)
 13. [Experimenting with the fertility model](#13-experimenting-with-the-fertility-model)
 14. [Working with the kinship model](#14-working-with-the-kinship-model)
-<!-- >>> Claude 2026-12-01 start  new chapter 15
-15. [Troubleshooting](#15-troubleshooting)
-16. [Appendices](#16-appendices)
--->
 15. [Comparing KinFert counts of kin with DemoKin and Socsim](#15-comparing-kinfert-counts-of-kin-with-demokin-and-socsim)
 16. [Troubleshooting](#16-troubleshooting)
 17. [Appendices](#17-appendices)
-<!-- <<< Claude 2026-12-01 end -->
 
 ---
 
@@ -113,7 +108,7 @@ uncles, nieces and nephews, and so on, see [§9](#9-kin-taxonomy-reference)).
 | **Postpartum amenorrhea** | The non-susceptible period after a birth; modelled with the Lesthaeghe–Page formulation. |
 | **Spacing / stopping** | The two contraceptive intentions: lengthening intervals between births (*spacing*) versus ending childbearing (*stopping*). |
 | **Nuptiality** | Union formation and dissolution (first union, separation, repartnering, widowhood). |
-| **Reference run** | One of the five configurations of `tools/verif/`, run to check that a build or a change leaves the results as they were ([§13.9](#139-repeating-a-run)). <!-- Claude 2026-11-08 --> |
+| **Reference run** | One of the five configurations of `tools/verif/`, run to check that a build or a change leaves the results as they were ([§13.9](#139-repeating-a-run)). |
 
 ### 1.5 How to read this manual
 
@@ -134,12 +129,10 @@ stable population, which is the setting in which one parameter at a time can be
 moved and the effect read off. Chapter 14 takes the kinship model, its options and
 its output. Both are being written, and both carry notes marking what is still
 missing.
-<!-- >>> Claude 2026-12-01 start  new chapter 15 -->
 Chapter [15](#15-comparing-kinfert-counts-of-kin-with-demokin-and-socsim) compares the kin
 counted by KinFert with those of two other models, DemoKin and Socsim, run on the same rates.
-<!-- <<< Claude 2026-12-01 end -->
 
-The [appendices](#17-appendices) <!-- Claude 2026-12-01, was #16-appendices --> provide a parameter glossary, the key constants, a
+The [appendices](#17-appendices) provide a parameter glossary, the key constants, a
 source-module map, and the list of open questions.
 
 ---
@@ -150,12 +143,10 @@ source-module map, and the list of open questions.
 
 To build KinFert from source you need:
 
-<!-- >>> Claude 2026-11-08 start -->
 - **Lazarus** (which bundles the **Free Pascal Compiler, FPC**). The reference build uses
   **Lazarus 4.6 with FPC 3.2.2** on macOS, both installed with fpcupdeluxe. The program
   also compiles with Lazarus 3.0 and FPC 3.2.2 on Linux. *`[TODO: name the Lazarus version
   that builds the Windows binary.]`*
-<!-- <<< Claude 2026-11-08 end -->
 
 - The **LCL** package (ships with Lazarus).
 - The **TAChartLazarusPkg** package (ships with Lazarus; provides the charts on
@@ -192,16 +183,13 @@ The project is configured (in `kinfert.lpi`) with:
   them off for speed.
 - The conditional define **`LAZARUS_GUI`**.
 
-<!-- >>> Claude 2026-11-08 start -->
 The published binaries are built with these same options, so that they are the program
 that was tested: in the verification phase a check that stops a run with a message is worth
 more than the speed an optimised build would gain. How a release is built, packaged and
 checked is set out in the README, under *A release build*.
-<!-- <<< Claude 2026-11-08 end -->
 
 ### 2.5 Running the prebuilt binaries
 
-<!-- >>> Claude 2026-11-12 start -->
 Two prebuilt programs are attached to each release on GitHub, not kept in the source
 repository:
 
@@ -213,7 +201,6 @@ build from the source in Lazarus ([§2.3](#23-building-in-the-lazarus-ide)). On 
 program compiles with the GTK2 widgets and the simulation runs, but the windows have not
 been tested there, and a run started from the main window may stop with a GTK error; see
 the README, under *Binaries*, *Linux*.
-<!-- <<< Claude 2026-11-12 end -->
 
 ### 2.6 Configuration and output directories
 
@@ -257,12 +244,9 @@ KinFert is developed on macOS (Apple Silicon) and also built for Windows. Paths 
 configuration files are platform-specific; a config saved on one OS may need its
 paths adjusted on another.
 
-<!-- >>> Claude 2026-11-08 start -->
 On Linux the program compiles (GTK2 widgets) and has been run without its windows for the
 regression test, but the interactive program has not been tried there.
-<!-- <<< Claude 2026-11-08 end -->
 
-<!-- >>> Claude 2026-11-19 start KF-153 -->
 ### 2.8 The program without windows: kinfertcli
 
 `kinfertcli` runs a settings file from a terminal. It is built from the same units as KinFert, by
@@ -296,7 +280,6 @@ gives the date and time, which the regression test checks (`python3 tools/regres
 the terminal instead of the main window, and with several threads the output files are written
 directly, one thread at a time, instead of through the main window. `kinfertcli` replaces
 `Simulxcode.pas`, an older program without windows that no longer compiled (KF-153).
-<!-- <<< Claude 2026-11-19 end -->
 
 ---
 
@@ -314,7 +297,7 @@ the simulation, and inspect results.
 
 | Control | On-screen label | What it does |
 |---|---|---|
-| `ChooseConfigButton` | **Read config file** | Load a saved configuration (a set of simulation parameters) from a file. The results go to the folder of the file, unless the file gives an `OUTPUT_DIRECTORY` that exists, which is then used; one that does not exist is named in a warning. <!-- Claude 2026-11-16 KF-208 --> The chosen file name appears in `ConfigFileName`. |
+| `ChooseConfigButton` | **Read config file** | Load a saved configuration (a set of simulation parameters) from a file. The results go to the folder of the file, unless the file gives an `OUTPUT_DIRECTORY` that exists, which is then used; one that does not exist is named in a warning. The chosen file name appears in `ConfigFileName`. |
 | `ConfigFileName` | *(label, shows "none")* | The currently loaded configuration file. |
 | `OutputDirButton` | **Output directory** | Choose the folder where results are written. Shown in `OutputDirName`. |
 | `OutputDirName` | *(label, shows "none")* | The current output directory. |
@@ -462,7 +445,6 @@ Postpartum amenorrhea is modelled with the **Lesthaeghe–Page** formulation.
 | `FIXED_AMENORRHEA` | **Same duration of amenorrhea for all** | Use a single fixed amenorrhea duration for every woman instead of the model. |
 | `ZERO_FIXED_AMENORRHEA_` | **Duration amenorrhea** | The fixed amenorrhea duration (used when the box above is ticked), in lunar months, from 0 to 43. <!-- Claude 2026-11-16 KF-193 --> |
 
-<!-- >>> Claude 2026-11-10 start -->
 **Choosing α and β.** Lesthaeghe and Page (1980) write the proportion of women still amenorrhoeic
 d months after a birth, P(d), as a linear function of a standard schedule Ps(d) on the logit scale:
 
@@ -498,7 +480,6 @@ length of breastfeeding is known.
 
 The program's table stops at 44 months, where every woman still amenorrhoeic resumes. For α
 above about +0.5 a few per cent of women reach that point.
-<!-- <<< Claude 2026-11-10 end -->
 
 ### 4.8 Nuptiality (unions)
 
@@ -568,12 +549,10 @@ resemble one another, and says so in the log.
 | `DEM_REG_FILENAME` | **File name for cohorts** | Name of the demographic-regime (cohort) file. |
 | `DOCUMENTATION` | *(memo, via **Documentation** button)* | A free-text note saved with the configuration. |
 
-<!-- >>> Claude 2026-11-08 start -->
 The two bootstrap parameters, `BOOTSTRAP_NRUNS` and `OUTPUT_BOOTSTRAP_MULTIPLE_INDIV_FILES`,
 were removed in November 2026, with their two fields (which had been hidden). A configuration
 file that still carries them is read as before: the two lines are ignored, with a warning when
 `BOOTSTRAP_NRUNS` asks for more than one run.
-<!-- <<< Claude 2026-11-08 end -->
 
 ### 4.12 Model options and other options
 
@@ -614,9 +593,7 @@ sterility of [§5.2](#52-sterility).
 | `RESHUFFLED_FECUNDABILITY` | **Relative fecundability level change for each interval** | A woman's relative fecundability is redrawn for each birth interval. |
 | `NORMAL_HETEROGENEITY_FECUNDABILITY` | **Relative fecundability level follows a Gauss or a Beta law** | Relative fecundability is drawn from a Gaussian or Beta distribution. |
 
-<!-- >>> Claude 2026-11-08 start -->
 How the three behave is described in [§8.2.1](#821-fecundability-and-its-heterogeneity).
-<!-- <<< Claude 2026-11-08 end -->
 
 ### 5.2 Sterility
 
@@ -977,7 +954,6 @@ the waiting-time-to-conception distribution are Erlang/Poisson; the option
 "waitingTimeErlangPoisson" exists in the code), and the exact role of the
 "spacing/stopping/waiting-time" value lists.]`*
 
-<!-- >>> Claude 2026-11-08 start -->
 #### 8.2.1 Fecundability and its heterogeneity
 
 Fecundability follows Leridon (2004): an age schedule, the same for all women, multiplied for
@@ -1019,7 +995,6 @@ shorter of
 With multiple births the child who dies last is the one that counts. Until August 2026 the age at
 death was compared with a period that starts at conception, so a child who died at one month
 returned the mother to susceptibility before that child was born; this is corrected.
-<!-- <<< Claude 2026-11-08 end -->
 
 ### 8.3 Nuptiality
 
@@ -1289,7 +1264,6 @@ The algorithm that chooses a reference child's mother is selected by
 `MOTHER_ALGORITHM`, whose default is KinFert's own; the four alternates exist so
 that the five can be run on one configuration and compared. The five are listed in
 [§14.6](#146-the-backward-algorithm-and-when-the-choice-matters).
-<!-- >>> Claude 2026-11-12 start -->
 
 **How the five differ.** All five give the reference child a mother with a complete union and
 birth history, from which its siblings and its father follow. <!-- >>> Claude 2026-11-16 start KF-196 -->
@@ -1332,7 +1306,6 @@ chosen, and so in the fertility of the mothers they select:
 The criterion of the annex (the fertility of ego's mothers, seen from ego, equals the fertility
 of female egos plus its variance divided by its mean) measures these differences; the comparison
 is the subject of KF-081 in the working checklist.
-<!-- <<< Claude 2026-11-12 end -->
 
 ### 8.7 Inheritance
 
@@ -1759,7 +1732,6 @@ random sequence and no multithreading. To reproduce the first run itself, use it
 settings file.
 <!-- <<< Claude 2026-11-16 end -->
 
-<!-- >>> Claude 2026-11-08 start -->
 ### 8.9 Stable populations
 
 The program can also compute a **stable population** (`StablePopulation`). A run is a stable
@@ -1768,7 +1740,6 @@ population run when it uses one demographic regime, that is when no cohort file 
 
 Bootstrapping, which repeated a whole run a given number of times, was removed in November
 2026; see [§13.9](#139-repeating-a-run) for how to repeat a run.
-<!-- <<< Claude 2026-11-08 end -->
 
 ### 8.10 Randomness and reproducibility
 
@@ -1779,12 +1750,10 @@ run can be reproduced exactly (subject to the multithreading caveat in
 
 ### 8.11 Multithreading
 
-<!-- >>> Claude 2026-11-08 start -->
 Three phases can run in parallel (demographic-regime initialisation, motherhood
 initialisation, and kinship simulation) under the master `MULTITHREADING` switch,
 with a configurable thread cap ([§6.6](#66-multithreading)). The option of processing egos
 in batches (`BATCH`) was removed in 2026; a configuration line naming it is refused.
-<!-- <<< Claude 2026-11-08 end -->
 
 ---
 
@@ -1843,7 +1812,6 @@ The kinship **output** range runs from `kt_ego` to
 
 ### 10.1 Configuration (command) file
 
-<!-- >>> Claude 2026-11-08 start -->
 A configuration file is a plain text file created by **Save config file** and read by
 **Read config file**. Its conventions, as `ReadCmdFileUnit.pas` reads it:
 
@@ -1976,7 +1944,6 @@ the nearest allowed value, generally the minimum, as it is typed.
 Two lines written by versions before November 2026, `BOOTSTRAP_NRUNS` and
 `OUTPUT_BOOTSTRAP_MULTIPLE_INDIV_FILES`, are accepted and ignored, with a warning when
 `BOOTSTRAP_NRUNS` is above 1.
-<!-- <<< Claude 2026-11-08 end -->
 
 ### 10.2 Cohort / demographic-regime data file
 
@@ -1999,13 +1966,11 @@ The **education** columns are the three families described in
 two modes that follow observed levels, and a run in one of those modes says in its log
 whether the file supplied them or the built-in values were used instead.
 
-<!-- >>> Claude 2026-11-08 start -->
 The cohort file is checked like a configuration file, and a file with an error is not
 run: a header of more than 200 columns, a column named twice, or a name the program does not
 know is refused, as is a row with more values than the header has columns. Each value is held to
 the range of its parameter, as in a configuration file, and a parameter that takes whole numbers
 must be given one. The message names the column and the cohort.
-<!-- <<< Claude 2026-11-08 end -->
 
 *`[TODO: document the remaining column families (fertility, nuptiality, mortality,
 contraception) and give a small complete example file.]`*
@@ -2064,11 +2029,9 @@ With **Individual results** ticked, KinFert writes one record per individual
   lists are separated by semicolons ([§6.4.1](#641-optional-per-kin-fields)).
 <!-- <<< Claude 2026-11-18 end -->
 
-<!-- >>> Claude 2026-11-08 start -->
 - Both can be ZIP-compressed (`ZIP_INDIVIDUAL`).
 - The DemoCare format of the kinship file is described in
   [§14.9.1](#1491-the-democare-format-and-its-link-file).
-<!-- <<< Claude 2026-11-08 end -->
 
 *`[TODO: give the exact column order of the base and extended fertility records.]`*
 
@@ -2271,10 +2234,8 @@ of its files would belong to no step.
 | 6 | `NSTEP_CONTRACEP_BEFORE_FIRST_CHILD` | *Steps: contracep. before first child* | mean time of contraceptive use in the first union before the first wanted birth | 0 | `CONTRACEP_TIME_AFTER_FIRST_UNION` |
 | 7 (innermost) | `NSTEP_AMENORRHEA` | *Steps: amenorrhea* | the Lesthaeghe and Page parameter α | `AMENO_ALPHA` | `AMENO_ALPHA_HIGH` <!-- Claude 2026-11-10 --> |
 
-<!-- >>> Claude 2026-11-10 start -->
 Two points about this table are easy to get wrong:
 <!-- Claude 2026-11-10: "Three points" became "Two points": the third, on the seventh sweep, is settled -->
-<!-- <<< Claude 2026-11-10 end -->
 
 - **the second sweep runs downward.** Step 1 takes the *high* value of the
   proportion ever in union and the last step takes the low one, the reverse of the
@@ -2285,18 +2246,15 @@ Two points about this table are easy to get wrong:
   being scaled, by the relation chosen in the fixed-parameter options (a logistic
   form, or Campbell and Wood 1988).
 
-<!-- >>> Claude 2026-11-10 start -->
 Until November 2026 the seventh sweep took α to α + 2.4, whatever the user wanted, while its help
 text said "from 0 to AMENO_ALPHA". It now runs from `AMENO_ALPHA` to `AMENO_ALPHA_HIGH`, like the
 first sweep; with the defaults, from −1.18 to 0, that is from a median amenorrhea of about 5 months
 to about 15.
-<!-- <<< Claude 2026-11-10 end -->
 
 **What a sweep costs.** The seven loops are nested, so the number of simulations is
 the product of the seven numbers of steps, and each one is a complete simulation of
 the cohort. Five steps on two parameters is twenty-five simulations, not ten.
 
-<!-- >>> Claude 2026-11-08 start -->
 **When a sweep is refused.** Every number of steps is reset to 1 when the run is not
 a stable population ([§13.1](#131-why-experiment-in-a-stable-population)). The reset is made in two
 places, and only one of them says so. When an individual file was also requested the
@@ -2308,7 +2266,6 @@ number of simulations before reading the output of what was meant to be a sweep.
 Until November 2026 the steps were also reset whenever the bootstrap option **Mult. files** was
 on, which was its default, so a sweep in a stable population ran only when that box had been
 turned off. A configuration written before then that asks for steps now runs them.
-<!-- <<< Claude 2026-11-08 end -->
 
 > **To write.** The reader's checklist for designing a sweep: choose one parameter
 > to move and keep the rest fixed, decide the number of steps from the resolution needed
@@ -2404,7 +2361,6 @@ simulation was.
 > *Figure 13-18 to capture: the head of an individual fertility file, enough rows
 > and columns to show the structure.*
 
-<!-- >>> Claude 2026-11-08 start -->
 ### 13.9 Repeating a run
 
 **To measure the sampling variability of a result**, run the same configuration several times
@@ -2439,7 +2395,6 @@ and compares them with a reference kept by `python3 tools/regression.py baseline
 trust, on the same computer; `--all` runs the seven. It needs Python 3 and `lazbuild`, and no
 screen. `tools/README.md` gives the details.
 <!-- <<< Claude 2026-11-19 end -->
-<!-- <<< Claude 2026-11-08 end -->
 
 ### 13.10 Reading the log of a fertility run
 
@@ -2671,7 +2626,6 @@ format is chosen with **File format** (`KINSHIP_INDIV_FORMAT`):
 > *Figure 14-13 to capture: the head of an individual kinship file in the ego
 > genealogy format, enough rows to show two complete egos.*
 
-<!-- >>> Claude 2026-11-08 start -->
 **Which kin each format writes.** Each format keeps its own set of kin types, and switching the
 format in the Outputs window swaps the set shown by **Select kin to simulate**: the ego genealogy
 set (`OUTPUT_KINTYPES_STD`) and the DemoCare set (`OUTPUT_KINTYPES_DEMOCARE`). Only the set of
@@ -2687,9 +2641,7 @@ button opens a smaller dialog with one choice, short or long records (`DEMOCARE_
 GEDCOM has no dialog: its records have a fixed content, described below.
 <!-- GEDCOM has no dialog; its writer is not implemented, and a GEDCOM request writes the ego
 genealogy format instead, with a line in the log. -->
-<!-- <<< Claude 2026-11-12 end -->
 
-<!-- <<< Claude 2026-11-08 end -->
 
 <!-- >>> Claude 2026-11-12 start  KF-031 -->
 **The GEDCOM file.** The file is named after the run, with the extension `.ged`, and follows
@@ -2718,9 +2670,7 @@ the ego genealogy file: the kin types asked for, with the non-biological kin whe
 
 The education level, the inheritance fields and the other optional fields of the ego genealogy
 format are not written.
-<!-- <<< Claude 2026-11-12 end -->
 
-<!-- >>> Claude 2026-11-10 start -->
 **Ids in the ego genealogy file.** The columns `idFather`, `idMother` and `idPartners` follow one
 rule:
 
@@ -2741,9 +2691,7 @@ Ages follow the numeric rule of the program: `-1` means not defined, as `ageUnio
 for a person never in union, or `ageEndUnion` for a union still running.
 
 Until November 2026 the parents of a grandparent and of ego's partner were written as `0`.
-<!-- <<< Claude 2026-11-10 end -->
 
-<!-- >>> Claude 2026-11-08 start -->
 
 #### 14.9.1 The DemoCare format and its link file
 
@@ -2786,7 +2734,6 @@ is not part of the network at that moment, and no link points to such a person.
 person to each partner (one row per union, from each side); type `D` links a mother to a child or
 grandchild of ego. Every `id` and `idLink` is a person of the persons file, so the two files can
 be joined without loose ends.
-<!-- <<< Claude 2026-11-08 end -->
 
 ### 14.10 Inheritance
 
@@ -3084,15 +3031,73 @@ sisters = E[D(D-1)] / E[D] = G + V/G - 1
 
 where D is the number of daughters of a woman, G its mean and V its variance. In DemoKin, where
 every woman of a given age has the same rates, the number of daughters is close to a Poisson
-variable, V = G, and the number of sisters is G. In KinFert women differ: some never enter a
+variable, V = G, and the number of sisters is G.
+
+<!-- >>> Claude 2026-12-03 start  the paper of Demokin_Socsim_comparison -->
+This was studied in the paper that goes with the GitHub project
+[Demokin_Socsim_comparison](https://github.com/ddev2/Demokin_Socsim_comparison) (Devolder, under
+review; its README gives a summary). The matrix model derives from the formulas of Goodman,
+Keyfitz and Pullum (1974). For lateral kin these formulas need the fertility of ego's mother, a
+woman known to have given birth to ego, and they use instead the fertility of all women of her
+age. As the same authors explained in an addendum (Goodman, Keyfitz and Pullum 1975), this
+assumes that the birth of ego says nothing about the other births of her mother, which is true for
+a Poisson birth process and fails when births are spaced or when women differ in their capacity
+to have children. In 32 scenarios run with the same rates, DemoKin and Socsim agree within about
+1 per cent for sisters and cousins when births are independent; a minimum interval of 12 months
+between births gives 8 to 15 per cent fewer lateral kin in Socsim, and differences in
+fecundability between women give 15 to 48 per cent more. For sisters, the size of the difference
+follows Pearson's formula, and cousins show practically the same relative difference.
+
+The same mechanism explains the differences between KinFert and DemoKin here.
+<!-- <<< Claude 2026-12-03 end -->
+<!-- >>> Claude 2026-12-03 start  the sources of differences between women are in the next paragraph
+In KinFert women differ: some never enter a
 union or enter it late, some are or become sterile, fecundability varies between women, unions
-end. Under natural or high fertility the variance of the number of children is then larger than Poisson,
+end.
+-->
+Under natural or high fertility the variance of the number of children in KinFert is larger
+than Poisson (see the next paragraph for why),
+<!-- <<< Claude 2026-12-03 end -->
 and KinFert has more sisters, between 45 and 59 per cent more collaterals at age 30 of ego in the
 three regimes of high fertility. Aunts are the sisters of the mother, and cousins and nieces are the
 daughters of aunts and sisters, so every collateral line carries the same excess. Under fertility
 control, couples stop after their target number of children, family sizes gather around one or
 two, and the variance falls below Poisson: KinFert then has fewer collaterals than DemoKin (14 per
 cent fewer in KDS_2100). KDS_1954 lies close to the point where the two effects cancel.
+
+<!-- >>> Claude 2026-12-03 start  why women differ more in KinFert than in Socsim -->
+**Why women differ more in KinFert than in Socsim.** In Socsim without heterogeneity, the only
+source of differences in the number of children is chance, what Caswell calls individual
+stochasticity: all women of the same age have the same monthly probability of a birth, and they
+end with different numbers of children by chance alone. With `hetfert`, each woman also receives
+a multiplier of her birth rates, drawn at her birth and not inherited from her mother, whose
+distribution, a beta law according to the Socsim documentation, has a mean of 1 and a standard
+deviation of about 0.65 (Devolder, under review). `bint` adds a minimum interval between births.
+In KinFert the births of a woman come from a model of the reproductive process (chapter 8), and
+women differ in more ways than chance:
+
+- **fecundability**: a relative level drawn once for each woman from a beta law of mean 0.23 and
+  standard deviation 0.12 ([§8.2.1](#821-fecundability-and-its-heterogeneity)), the counterpart of
+  the multiplier of Socsim;
+- **age at permanent sterility**, drawn for each woman from an age schedule of sterility (Leridon
+  2008 or KinFert's own, [§5.2](#52-sterility)): a few women are sterile before they start a
+  union, while others are still fecund in their forties;
+- **union**: some women never enter a union, and the others enter it at ages drawn from a
+  schedule with a standard deviation of about five to seven years ([§8.3](#83-nuptiality)), so
+  that the time spent in a union during the fertile ages differs between women;
+- **the end of unions** by separation or widowhood, and the time before a new union, if any;
+- **the non-susceptible period** after each conception: the pregnancy, possibly ending in an
+  intrauterine death, and a postpartum amenorrhea of variable length (Lesthaeghe and Page),
+  shortened when the child dies ([§8.2.2](#822-infant-death-and-the-birth-interval));
+- **contraception**, used by some couples only, to space births or to stop once they have the
+  number of children they want (the parity progression ratios,
+  [§8.8.1](#881-the-parity-progression-ratio-target)).
+
+The first four widen the range of family sizes. The non-susceptible period, which Socsim
+represents only through `bint`, and stopping narrow it. Under natural fertility the first group
+prevails, and KinFert has more variance than Socsim with `hetfert`; under fertility control,
+stopping prevails, and Socsim has nothing equivalent.
+<!-- <<< Claude 2026-12-03 end -->
 
 **Socsim without heterogeneity is very close to DemoKin.** The totals of collaterals agree within
 about 1 per cent in all five regimes, as they should, since both programs give every woman of the
@@ -3162,13 +3167,11 @@ toward KinFert under natural fertility but not under fertility control.
   widen the cohort range. (This is exactly what the state arrays in
   [§8.6](#86-the-kinship-algorithm) monitor.)
 
-<!-- >>> Claude 2026-11-08 start -->
 - **The log says that a configuration file was not run.** The lines beginning
   `===> ERROR:` above it name each fault: an unknown line, a misspelt logical value, or a value
   outside its range. Correct the file and read it again ([§10.1](#101-configuration-command-file)).
 - **The log ends with STOPPED rather than FINISHED.** The run did not reach its end; the lines
   above say why, and the output files of that run are incomplete.
-<!-- <<< Claude 2026-11-08 end -->
 
 - **No output appears.** Make sure an **Output directory** is set and at least one
   output is ticked in the Outputs window.
@@ -3207,11 +3210,9 @@ labels as follows:
 | `amenorrhea_alpha_high` | `AMENO_ALPHA_HIGH` | α at the last step of a sweep <!-- Claude 2026-11-10 --> |
 | `propWomenAtBirth` | `PROP_WOMEN_AT_BIRTH` | Proportion girls at birth |
 
-<!-- >>> Claude 2026-11-08 start -->
 Iteration-step counts and the cohort range (`runtimeParam_longint`): `nStepsUnion_mean/prop/Dev`,
 `nStepsAmeno`, `nStepsContrFert`, `nStepsSeparation`, `nStepsContrUseAfterUnion`, and the cohort
 range and number of women.
-<!-- <<< Claude 2026-11-08 end -->
 
 ### Appendix B: Key constants
 
@@ -3243,7 +3244,6 @@ Other limits a user can meet:
 | `kMaxThreadsUsed` | 1024 | Largest value of `MAX_THREADS`. |
 <!-- <<< Claude 2026-11-15 end -->
 
-<!-- >>> Claude 2026-11-08 start -->
 **Allowed ranges.** The table `kParameterRange` in `Declarations.pas` gives the range of each
 parameter below. A configuration or cohort file with a value outside it is refused
 ([§10.1](#101-configuration-command-file)); a value typed in a window is brought back within it.
@@ -3295,7 +3295,6 @@ parameter below. A configuration or cohort file with a value outside it is refus
 | `MODEGO` | 1 | 1 000 000 |
 | `NUMBER_WOMEN` | 100 | 1 000 000 |
 | `FIXED_FERTILITY_VALUE` | 1 | 4 |
-<!-- <<< Claude 2026-11-08 end -->
 
 ### Appendix C: Source-module map
 
@@ -3347,10 +3346,8 @@ The model draws on established demographic methods named in the code:
 - **CAMSIM** and **BACKFOR**: kinship microsimulation by backward projection.
 - **Leridon (2008)**: age schedule of sterility.
 - **Lesthaeghe–Page**: postpartum amenorrhea.
-<!-- >>> Claude 2026-11-10 start -->
 - Lesthaeghe, R. J. and H. J. Page (1980), "The post-partum non-susceptible period: development
   and application of model schedules", *Population Studies* 34 (1): 143-169.
-<!-- <<< Claude 2026-11-10 end -->
 <!-- >>> Claude 2026-11-11 start -->
 - United Nations, Department of Economic and Social Affairs, Population Division (2013),
   *World Population Prospects: The 2012 Revision*, model life tables, General family: mortality
@@ -3371,6 +3368,15 @@ The model draws on established demographic methods named in the code:
 - DemoKin, R package: <https://github.com/IvanWilli/DemoKin>. rsocsim, R package:
   <https://github.com/MPIDR/rsocsim>.
 <!-- <<< Claude 2026-12-01 end -->
+<!-- >>> Claude 2026-12-03 start  references of chapter 15 -->
+- Devolder, D. (under review), "How many sisters? Bias in the counts of lateral kin from integral
+  and matrix kinship models", submitted to *Demographic Research*. Code and summary:
+  <https://github.com/ddev2/Demokin_Socsim_comparison>.
+- Goodman, L. A., N. Keyfitz and T. W. Pullum (1974), "Family formation and the frequency of
+  various kinship relationships", *Theoretical Population Biology* 5 (1): 1-27.
+- Goodman, L. A., N. Keyfitz and T. W. Pullum (1975), "Addendum: Family formation and the
+  frequency of various kinship relationships", *Theoretical Population Biology* 8 (3): 376-381.
+<!-- <<< Claude 2026-12-03 end -->
 
 *`[TODO: add full bibliographic citations for these and any others (e.g. the
 fecundability / waiting-time and union-formation models).]`*
@@ -3379,9 +3385,7 @@ fecundability / waiting-time and union-formation models).]`*
 
 The following points need your confirmation to finish the manual:
 
-<!-- >>> Claude 2026-11-08 start -->
 1. The Lazarus version that builds the **Windows** binary ([§2.1](#21-requirements)). The macOS versions and the release build are now documented.
-<!-- <<< Claude 2026-11-08 end -->
 
 2. The **conception / waiting-time** model and the precise role of spacing/stopping/waiting-time value lists ([§8.2](#82-fertility)).
 3. The **repartnering hazard** shape and age-versus-duration dependence ([§8.3](#83-nuptiality)).
@@ -3392,7 +3396,6 @@ The following points need your confirmation to finish the manual:
 8. The available **drop-down values** for the fixed-fertility value and the kinship file format ([§4.12](#412-model-options-and-other-options), [§6.4](#64-kinship-outputs)). The education model is now documented in [§8.5](#85-education).
 9. A concrete **worked example** with known outputs for the tutorial / regression test ([§12](#12-tutorial-a-first-simulation)).
 
-<!-- >>> Claude 2026-11-08 start -->
 ### Appendix G: Notes for developers
 
 These notes keep the reasoning behind the corrections made since August 2026, so that it
@@ -3484,7 +3487,6 @@ An open item of the working checklist is marked at each place in the code it con
 `// ==> Claude level N` and `// <== Claude end`, with its description; a change waiting for review
 is marked between `// >>> Claude <date> start` and `// <<< Claude <date> end`.
 `tools/strip-claude-marks.py` lists and removes both.
-<!-- <<< Claude 2026-11-08 end -->
 
 ---
 

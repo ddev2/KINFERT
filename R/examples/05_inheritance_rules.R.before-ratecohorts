@@ -1,0 +1,303 @@
+# >>> Claude 2026-11-29 start  new file
+# 05_inheritance_rules.R
+#
+# The inheritances egos receive under three sets of rules, Spain, Sweden and
+# Akan (COUNTRY_INHERITANCE_RULES 0, 2 and 3), from the stable-population runs
+# of KINFERT_runs/Spain_Sweden_Akan: one run per cohort and rule set, named
+# SSA_<cohort>_<rules>.
+#
+# The measures are those of the paper on egos' decedents (legacy script
+# KinFertPlots.R, section 2):
+#   - the inheritance rates by ego's age: inheritances received at age x
+#     divided by the egos alive at x (the life table of the egos);
+#   - TIR, the sum of those rates, and the net TIR (nTIR): the inheritances
+#     received per ego born, the sum of the net rates (inheritances at age x
+#     divided by the egos born);
+#   - each one counted in number of inheritances and in sum of shares;
+#   - the decomposition by group of kin, with the eight groups of the paper.
+#
+# Ego's age at an inheritance is taken at the year the share is received
+# (field 'year decedents'). Under the Swedish rules a deferred inheritance
+# (efterarv) is received at the death of the decedent's surviving partner,
+# and counts at that age. What ego receives from a partner is counted as
+# received; under the Swedish rules part of it passes on again at ego's death.
+#
+# Each run's ego rows are read once from the zipped genealogy file and kept as
+# <run>_egoRows.rds beside it; later runs of the script read the .rds only.
+# The first reading of a zip extracts it to a temporary folder: the 1720 files
+# need several GB of free disk.
+#
+# The script takes every SSA_<cohort>_<rules>_results folder it finds, so the
+# lines fill in as more cohorts are simulated.
+#
+# Needs: install.packages(c("data.table", "ggplot2"))
+
+library(data.table)
+library(ggplot2)
+
+kinfertR <- "~/My Drive (ddevolder@ced.uab.es)/Documents/Claude/Projects/KINFERT/R"
+for (f in c("kinfert_read.R", "kinfert_inheritance.R")) {
+  source(file.path(kinfertR, f))
+}
+
+runsDir <- file.path(dirname(kinfertR), "KINFERT_runs", "Spain_Sweden_Akan")
+plotDir <- file.path(runsDir, "plots")
+dir.create(plotDir, showWarnings = FALSE)
+
+RULES     <- c("Spain", "Sweden", "Akan")
+RULE_COLS <- c(Spain = "firebrick3", Sweden = "dodgerblue3", Akan = "darkgoldenrod2")
+MAX_AGE   <- 110
+# >>> Claude 2026-11-29 start  cohorts after 2020 left out, as in the paper
+LAST_COHORT <- 2020   # the last cohort of the plots, as in the paper (NA: all the runs found)
+# <<< Claude 2026-11-29 end
+
+# The groups of kin of the paper (KinFertPlots.R, section 2-2), in the same
+# order and colours. The kin type is that of the decedent relative to ego.
+KIN_GROUP <- c(
+  "child"              = "descendants",
+  "grand child"        = "descendants",
+  "great grand child"  = "descendants",
+  "niece-nephew"       = "nieces-nephews",
+  "grand niece-nephew" = "nieces-nephews",
+  "partner"            = "partner",
+  "sibling"            = "siblings",
+  "first cousin"       = "first cousins",
+  "aunt-uncle"         = "aunts-uncles",
+  "grand aunt-uncle"   = "aunts-uncles",
+  "father"             = "mother / father",
+  "mother"             = "mother / father",
+  "grand father"       = "grand fathers / mothers",
+  "grand mother"       = "grand fathers / mothers",
+  "great grand father" = "grand fathers / mothers",
+  "great grand mother" = "grand fathers / mothers"
+)
+GROUP_LEVELS <- c("descendants", "nieces-nephews", "partner", "siblings",
+                  "first cousins", "aunts-uncles", "mother / father",
+                  "grand fathers / mothers", "other")
+GROUP_COLS <- c("green4", "green2", "darkorange4", "darkorange2", "darkorange",
+                "blue4", "blue", "dodgerblue", "grey60")
+names(GROUP_COLS) <- GROUP_LEVELS
+
+# Each plot is shown as it is made and kept in plots; the PDFs are written at
+# the end, in step 5.
+plots <- list()
+show <- function(name, p) {
+  plots[[name]] <<- p
+  print(p)
+  invisible(p)
+}
+
+
+# ==== 1. The runs ====
+
+runDirs <- list.files(runsDir, pattern = "^SSA_[0-9]{4}_(Spain|Sweden|Akan)_results$",
+                      full.names = TRUE)
+runs <- data.table(dir = runDirs, run = sub("_results$", "", basename(runDirs)))
+runs[, `:=`(cohort = as.integer(sub("^SSA_([0-9]{4})_.*$", "\\1", run)),
+            rules  = sub("^SSA_[0-9]{4}_", "", run))]
+runs[, zip := file.path(dir, paste0(run, "_EgoGenealogy.csv.zip"))]
+runs[, rds := file.path(dir, paste0(run, "_egoRows.rds"))]
+runs[, ready := file.exists(rds) | file.exists(zip)]
+if (any(!runs$ready)) {
+  cat("Not yet there (still syncing?), left out:", runs[ready == FALSE, run], "\n")
+}
+runs <- runs[ready == TRUE]
+# >>> Claude 2026-11-29 start  cohorts after 2020 left out, as in the paper
+if (!is.na(LAST_COHORT)) {
+  runs <- runs[cohort <= LAST_COHORT]
+}
+# <<< Claude 2026-11-29 end
+setorder(runs, cohort, rules)
+print(runs[, .(run, cohort, rules)])
+
+
+# ==== 2. Ego rows and inheritances of each run ====
+
+# readEgoRows: ego's row of every family, with what the inheritance analysis
+# needs. Read from the .rds when it is newer than the zip.
+readEgoRows <- function(zip, rds) {
+  if (file.exists(rds) && (!file.exists(zip) || file.mtime(rds) >= file.mtime(zip))) {
+    return(readRDS(rds))
+  }
+# >>> Claude 2026-11-29 start  fast reading of the large zips
+  # egos <- kf_read(zip, kinTypes = "ego",
+  #                 columns = c("sex", "yBirthFloat", "yDeathFloat", "ageDeath",
+  #                             "nDecedents", "idDecedents", "shareInheritances",
+  #                             "typeKinDecedents", "yearDecedents"))
+  # egos <- egos[kinType == "ego"]
+  # On the Mac (and Linux), unzip and awk keep the ego rows while the file is
+  # being unzipped: nothing is written to disk, which matters for the zips of
+  # the high-fertility cohorts (3.4 GB for 1850, about 12 GB unzipped).
+  # Elsewhere kf_read unzips the file to a temporary folder first.
+  if (nzchar(Sys.which("unzip")) && nzchar(Sys.which("awk"))) {
+    cat("Reading the ego rows of", basename(zip), "...\n")
+    con <- pipe(paste("unzip -p", shQuote(zip), "| head -1"))
+    header <- strsplit(readLines(con, n = 1), ",", fixed = TRUE)[[1]]
+    close(con)
+    k <- match("kinType", header)
+    listCols <- intersect(c(KF_CHARACTER_COLUMNS, names(KF_INHERITANCE_NAMES)), header)
+    egos <- fread(cmd = sprintf("unzip -p %s | awk -F, 'NR==1 || $%d==\"ego\"'", shQuote(zip), k),
+                  sep = ",", colClasses = list(character = listCols), na.strings = "")
+    present <- KF_INHERITANCE_NAMES[names(KF_INHERITANCE_NAMES) %in% names(egos)]
+    setnames(egos, names(present), unname(present))
+  } else {
+    egos <- kf_read(zip, kinTypes = "ego",
+                    columns = c("sex", "yBirthFloat", "yDeathFloat", "ageDeath",
+                                "nDecedents", "idDecedents", "shareInheritances",
+                                "typeKinDecedents", "yearDecedents"))
+  }
+  egos <- egos[kinType == "ego"]
+# <<< Claude 2026-11-29 end
+  saveRDS(egos, rds)
+  egos
+}
+
+egoRows <- list()
+decedents <- list()
+for (i in seq_len(nrow(runs))) {
+  r <- runs[i]
+  cat("Run", r$run, "\n")
+  egos <- readEgoRows(r$zip, r$rds)
+  if (!"yearDecedents" %in% names(egos)) {
+    stop(r$run, ": the file has no 'year decedents' field, which the Swedish ",
+         "deferred inheritance needs")
+  }
+  d <- kf_decedents(egos)
+  egoRows[[r$run]] <- egos[, .(run = r$run, cohort = r$cohort, rules = r$rules,
+                               Family, ageDeath)]
+  decedents[[r$run]] <- d[, .(run = r$run, cohort = r$cohort, rules = r$rules,
+                              Family, kinType, share, egoAgeAtInheritance)]
+}
+egoRows <- rbindlist(egoRows)
+decedents <- rbindlist(decedents)
+decedents[, group := factor(fifelse(kinType %in% names(KIN_GROUP),
+                                    KIN_GROUP[kinType], "other"),
+                            levels = GROUP_LEVELS)]
+# ego's age in completed years, as in the legacy scripts; a child born after
+# the death of a parent (conceived before it) inherits at age 0
+decedents[, ageEgo := pmin(pmax(0L, as.integer(trunc(egoAgeAtInheritance))), MAX_AGE)]
+decedents[, nInher := as.integer(share > 0)]
+if (any(decedents$group == "other")) {
+  cat("Kin types outside the eight groups:",
+      unique(decedents[group == "other", kinType]), "\n")
+}
+
+
+# ==== 3. Life tables, rates and TIR ====
+
+# The egos alive at each exact age, run by run: all the egos born at age 0,
+# then those who died before each age taken away.
+ages <- 0:MAX_AGE
+lifeTables <- egoRows[, {
+  deaths <- tabulate(pmin(as.integer(floor(ageDeath)), MAX_AGE) + 1L, MAX_AGE + 1L)
+  .(age = ages, alive = .N - c(0L, cumsum(deaths))[seq_along(ages)], born = .N)
+}, by = .(run, cohort, rules)]
+
+# Inheritances by age of ego, by group of kin and in total
+byGroup <- decedents[, .(number = sum(nInher), share = sum(share)),
+                     by = .(run, cohort, rules, group, age = ageEgo)]
+total <- byGroup[, .(number = sum(number), share = sum(share), group = "total"),
+                 by = .(run, cohort, rules, age)]
+inher <- rbind(byGroup, total)
+inher[, group := factor(group, levels = c("total", GROUP_LEVELS))]
+
+# Every age of every run and group, with 0 where nothing was received
+grid <- CJ(run = runs$run, group = factor(c("total", GROUP_LEVELS),
+                                          levels = c("total", GROUP_LEVELS)),
+           age = ages)
+grid <- runs[, .(run, cohort, rules)][grid, on = "run"]
+rates <- inher[, .(run, group, age, number, share)][grid, on = .(run, group, age)]
+rates[is.na(number), `:=`(number = 0, share = 0)]
+rates <- lifeTables[rates, on = .(run, cohort, rules, age)]
+# as in the legacy calcTIR, an age nobody reaches counts one ego alive
+rates[, `:=`(rate_number    = number / pmax(alive, 1),
+             rate_share     = share / pmax(alive, 1),
+             netRate_number = number / born,
+             netRate_share  = share / born)]
+
+TIR <- rates[, .(TIR_number  = sum(rate_number),  nTIR_number = sum(netRate_number),
+                 TIR_share   = sum(rate_share),   nTIR_share  = sum(netRate_share)),
+             by = .(run, cohort, rules, group)]
+TIR[, rules := factor(rules, levels = RULES)]
+setorder(TIR, group, cohort, rules)
+print(TIR[group == "total", .(cohort, rules, TIR_number, nTIR_number, TIR_share, nTIR_share)])
+
+fwrite(TIR, file.path(plotDir, "TIR by rules.csv"))
+fwrite(rates[group == "total"], file.path(plotDir, "rates by age.csv"))
+
+
+# ==== 4. Plots ====
+
+# >>> Claude 2026-11-29 start  cohorts after 2020 left out, as in the paper
+# cohortBreaks <- seq(1700, 2100, 50)
+cohortBreaks <- seq(1700, 2100, 50)
+cohortBreaks <- cohortBreaks[cohortBreaks <= max(TIR$cohort)]
+# <<< Claude 2026-11-29 end
+oneCohort <- uniqueN(TIR$cohort) < 2
+baseTheme <- theme_bw() + theme(text = element_text(size = 16),
+                                plot.title = element_text(hjust = 0.5))
+
+# --- Net TIR, number and share (Net TIR number-share.pdf in the paper) ---
+mTIR <- melt(TIR[group == "total"], id.vars = c("cohort", "rules"),
+             measure.vars = c("nTIR_number", "nTIR_share"),
+             variable.name = "measure", value.name = "value")
+mTIR[, measure := factor(measure, levels = c("nTIR_number", "nTIR_share"),
+                         labels = c("Net number of inheritances", "Net sum of shares"))]
+pNetTIR <- ggplot(mTIR, aes(x = cohort, y = value, colour = rules)) +
+  geom_line(linewidth = 1) + geom_point(size = 2.5) +
+  facet_wrap(~ measure, scales = "free_y") +
+  scale_colour_manual(name = "Rules", values = RULE_COLS) +
+  scale_x_continuous(breaks = cohortBreaks) +
+  expand_limits(y = 0) +
+  labs(x = "Cohort", y = NULL) + baseTheme + theme(legend.position = "bottom")
+show("Net TIR by rules", pNetTIR)
+
+# --- Decomposition by group of kin (nTIR number.pdf and nTIR share.pdf) ---
+mGroups <- melt(TIR[group != "total"], id.vars = c("cohort", "rules", "group"),
+                measure.vars = c("nTIR_number", "nTIR_share"),
+                variable.name = "measure", value.name = "value")
+mGroups[, measure := factor(measure, levels = c("nTIR_number", "nTIR_share"),
+                            labels = c("Net number", "Net share"))]
+mGroups[, group := factor(group, levels = GROUP_LEVELS)]
+# a group that never inherits under any rule is left out of the legend
+used <- mGroups[, .(any = any(value > 0)), by = group][any == TRUE, group]
+mGroups <- mGroups[group %in% used]
+pGroups <- ggplot(mGroups, aes(x = cohort, y = value, fill = group))
+pGroups <- if (oneCohort) {
+  pGroups + geom_col(width = 30)
+} else {
+  pGroups + geom_area(position = "stack")
+}
+pGroups <- pGroups +
+  facet_grid(measure ~ rules, scales = "free_y") +
+  scale_fill_manual(name = "Group of kin", values = GROUP_COLS, drop = TRUE) +
+  scale_x_continuous(breaks = cohortBreaks) +
+  labs(x = "Cohort", y = NULL) + baseTheme +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5))
+show("Net TIR by kin group", pGroups)
+
+# --- Net rates by ego's age (plotRates.pdf), one panel per cohort ---
+mRates <- melt(rates[group == "total"], id.vars = c("cohort", "rules", "age"),
+               measure.vars = c("netRate_number", "netRate_share"),
+               variable.name = "measure", value.name = "value")
+mRates <- subset (mRates, mRates$cohort %in% c(1800,1900,2000))
+mRates[, measure := factor(measure, levels = c("netRate_number", "netRate_share"),
+                           labels = c("Net number", "Net share"))]
+mRates[, rules := factor(rules, levels = RULES)]
+pRates <- ggplot(mRates[age < 100], aes(x = age, y = value, colour = rules)) +
+  geom_line(linewidth = 0.8) +
+  facet_grid(measure ~ cohort, scales = "free_y") +
+  scale_colour_manual(name = "Rules", values = RULE_COLS) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Age of ego", y = NULL) + baseTheme + theme(legend.position = "bottom")
+show("Net rates by age", pRates)
+
+
+# ==== 5. PDFs ====
+
+for (name in names(plots)) {
+  ggsave(file.path(plotDir, paste0(name, ".pdf")), plots[[name]],
+         width = 29.7, height = 21, units = "cm")
+}
+cat("Plots and tables written to", plotDir, "\n")
+# <<< Claude 2026-11-29 end

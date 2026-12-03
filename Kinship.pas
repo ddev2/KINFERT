@@ -2400,8 +2400,14 @@ end;
 		checkFalse (chk_kin_possibleGroomExists, (numPossibleGrooms = 0),
 				['woman ', womanMemBlock.idPerson, ', age at union asked ', ageUnion,
 				 ', union ', indUnionSelected, ' taken, ', bestDistance, ' years away']);
-if (indUnionSelected > 9) then
-	writeAndWait ('WARNING ==> indUnionSelected greater than 6 in getAgeUnionSelected');
+// >>> Claude 2026-12-03 start  KF-270 the text said 6 for a test at 9, and writeAndWait lit the error indicator: a
+// warning above kWarnNbUnion (15), which does not
+//if (indUnionSelected > 9) then
+//	writeAndWait ('WARNING ==> indUnionSelected greater than 6 in getAgeUnionSelected');
+		if (indUnionSelected > kWarnNbUnion) then
+			memoWriteLn (['===> WARNING: getAgeUnionSelected: union ', indUnionSelected, ' of woman ',
+					womanMemBlock.idPerson, ' chosen (more than ', kWarnNbUnion, ' unions)']);
+// <<< Claude 2026-12-03 end
 		result := womanMemBlock.unionStates.Unions [indUnionSelected - 1].ages[le_union, woman];
 	end;
 	

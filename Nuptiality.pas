@@ -2082,7 +2082,14 @@ end;
 	begin
 		if unionStates.nbUnions > 0 then begin
 			for nUnion := 1 to unionStates.nbUnions do begin
-			
+// >>> Claude 2026-12-03 start  KF-270 the table has rows 1 to kMaxNbUnion only: a later union would be written
+// past its end (a range error, or memory overwritten in the release build), so it is left out
+				if (nUnion > kMaxNbUnion) then begin
+					writeAndWait ('ERROR ==> incrementTableUnions: union ' + IntToStr (nUnion) +
+							' left out of the union table, which stops at ' + IntToStr (kMaxNbUnion));
+					break;
+				end;
+// <<< Claude 2026-12-03 end
 				ageUnion := trunc (unionStates.Unions [nUnion - 1].ages[le_union, woman]);
 				durationUnion := trunc ( unionStates.Unions [nUnion - 1].durations.durationUnionInMonths / kNbLunarMonths );
 				cause := causesEndUnion ( unionStates.Unions [nUnion - 1] );

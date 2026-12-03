@@ -38,7 +38,10 @@ implementation
 	uses kinship, LazMain, Mortality, Nuptiality, Classes, Inheritance;
 {$ELSE}
 	uses kinship, Mortality, Nuptiality, Classes, Inheritance;
-/{$ENDIF}
+// >>> Claude 2026-12-03 start  KF-270 a stray '/' before {$ENDIF} stopped the build of kinfertcli
+// /{$ENDIF}
+{$ENDIF}
+// <<< Claude 2026-12-03 end
 	
 	type
 		initType = record
